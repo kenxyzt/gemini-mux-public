@@ -1,0 +1,26 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - name: Install deps
+        run: npm ci --no-audit --no-fund
+      - name: Ensure electron binary
+        run: node node_modules/electron/install.js
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Unit + MCP tests
+        run: npm test
+      - name: Build bundle
+        run: npm run build

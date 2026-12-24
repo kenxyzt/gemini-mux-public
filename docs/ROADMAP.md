@@ -1,0 +1,101 @@
+# Roadmap GeminiMux
+
+## v0.3.0 — "Workbench" UI redesign + stop run, quick switcher, vault, MCP panel
+
+Test status: `npm test` 9 unit + 7 MCP pass · `npm run test:e2e` **24/24 pass** (live) ·
+`test:packaged` pass · `npm run dist` → `GeminiMux-Setup-0.3.0.exe`.
+
+### New in v0.3.0
+- [x] **Anti-AI-slop UI redesign** — `DESIGN.md` "Workbench" direction: warm graphite palette +
+  signal orange (not indigo/violet), no gradient/glow/blur, uppercase mono labels, 3–6px radii.
+  Home screen is now an operational **Console**: status strip, state-aware quick-start checklist
+  (✓ when done), curl example + copy buttons (the copy-key button only appears when a key
+  exists). Modals, result cards, toasts, image picker all restyled with the same tokens.
+- [x] **Stop mid-run** — `AbortController` per `requestId` (`runAborts` in main, `run:cancel`
+  IPC); **Stop** button in Playground/Panel/Group Room; partial output is kept (Playground:
+  partial `text` + "Stopped" status; Panel/Group: answers already completed).
+- [x] **Quick switcher `Ctrl+K`** — search & jump to an account or open Playground/Panel/Group
+  Room/Settings/Add Account (arrow keys ↑↓ + Enter).
+- [x] **Vault export/import** — AES-256-GCM + scrypt passphrase; contents: settings, API keys
+  (plain inside the encrypted file, hash verified on import), account list without
+  sessions/cookies. Import merge: settings overwritten, new keys/accounts added (no duplicates).
+- [x] **MCP `gemini_panel`** — best-of-N via MCP; per-account output + judge.
+- [x] **Image attachments in Group Room** — `group(images?)` injects image_url into every turn.
+- [x] Tests: vaultfile unit tests (roundtrip + export/import + reject wrong hash), MCP 2 tools,
+  e2e `cancelRun` check.
+- [x] Known limitation: engine v1.5.0 rejects image uploads upstream (`BardErrorInfo [1003]`) —
+  see README; UI is ready, waiting on engine/upstream.
+
+## v0.2.0 — streaming, vision, cookie resilience, MCP, CI
+
+Test status: `npm test` 7 unit + 6 MCP pass · `npm run test:e2e` **23/23 pass** (live, temp data
+dir, gateway port 18791) · `test:packaged` pass · `npm run dist` → `GeminiMux-Setup-0.2.0.exe`.
+
+### New in v0.2.0
+- [x] **Playground streaming** — `Gateway.chatStream` (sidecar SSE → `sseContentDeltas` in core →
+  `play:event` delta) + UI renders the answer live with a caret
+- [x] **Live Panel** — each account's answer appears as soon as it finishes (`panel:event`
+  answer/judge)
+- [x] **Live Group Room** — each turn appears immediately (`group:event` turn/final)
+- [x] **Vision / image attachments** in Playground & Panel (max 4, JPEG resize ≤1568 px,
+  data URL → `image_url`), `ImagePicker` component — UI works; **upload to engine is rejected
+  upstream with 1003** (see v0.3.0 note)
+- [x] **Logout detection + Windows notification** (`Notification`) + **Log in again** button in
+  TopBar
+- [x] **Proactive cookie resync** — `session.cookies 'changed'` (1PSIDTS) → EngineManager
+  refresh while gateway is idle (60 s throttle); gateway has an `isIdle()` counter
+- [x] **Temporary chat toggle** in Settings (engine config `temporary_chats`, restarts all engines)
+- [x] **Stdio MCP server** `mcp/geminimux-mcp.mjs` — tool `gemini_ask {prompt, system?, model?,
+  images?}`; `tests/mcp.test.mjs` 6 checks; e2e check (MCP `gemini_ask` → `MCP-OK`)
+- [x] **GitHub Actions CI** (`.github/workflows/ci.yml`: typecheck + test + build) &
+  **Build Installer** (`.github/workflows/build-installer.yml`: NSIS, artifact upload, release
+  on tag `v*`)
+- [x] **GitHub repo** with CI + Build Installer workflows (branch `main`, private)
+- [x] Data-dir isolation: `GEMINIMUX_DATA_DIR` now also moves Electron `userData`
+  (single-instance lock & cache safe for parallel tests alongside the real app)
+- [x] Engine port starts from a random base (18081–18380) to avoid multi-instance collisions
+
+## v0.1.0 — foundation (done)
+
+- [x] Electron + React + TS scaffold (`electron-vite`), PNG+ICO icons, single-instance lock, tray,
+  autostart
+- [x] `vault.json` in `%APPDATA%\GeminiMux` + `GEMINIMUX_DATA_DIR` override
+- [x] Gateway API keys `gm_…` (sha256 hash + `safeStorage` secret) + per-hour & per-day limits +
+  429 + `Retry-After`
+- [x] Static model catalog (`src/shared/models.ts`), default `gemini-4-argon`
+- [x] Accounts: `WebContentsView` per account (`persist:gemini-<id>`), `probeLogin` via
+  `ses.fetch(credentials:'include')`, cookie JSON import, account deletion, `allowApi` toggle
+- [x] `EngineManager`: one `gemini-web2api.exe` sidecar per account, cookie export from Electron
+  session, health check, refresh + retry on upstream 401
+- [x] Gateway `127.0.0.1:8791/v1`: `/v1/models`, `/v1/chat/completions` (JSON + SSE), `/v1/panel`,
+  `/v1/groupchat`, `/v1/usage`, `/healthz`; round-robin + 3-account failover + cooldown
+- [x] UI: Sidebar, TopBar, Hub, Add Account/Playground/Panel/Group Room/Settings modals, toasts,
+  overlay
+- [x] `npm run dist` → `dist\GeminiMux-Setup-0.1.0.exe`; packaged app smoke test
+
+## Deliberately not done yet (next candidates)
+
+- [ ] **Full auto re-login** — currently only logout detection + notification + manual Log in
+  again button
+- [ ] **Per-account quota/tier** from the web page (shown in the sidebar + quota-aware pool
+  selection)
+- [ ] **Working vision** — wait for `gemini-web2api` upload fix (1003); watch for new engine
+  releases
+- [ ] **MCP over HTTP/SSE** (currently stdio)
+- [ ] **Light theme** — tokens must be re-measured (never a raw invert of `DESIGN.md`)
+- [ ] **Per-account model picker** (dynamic roster from the engine) + per-API-key scope
+- [ ] **24-hour usage history** per key in Settings + small chart
+- [ ] **Code signing** installer (fewer SmartScreen warnings) + auto-update (`electron-updater`)
+- [ ] **E2E UI**: Settings modal, Quick Switcher, vault export/import (native dialogs need stubs)
+
+## Architecture decisions
+
+- **Engine = Go sidecar per account, not a TS reimplementation of the Gemini protocol.** The
+  protocol (batchexecute, BL, XSRF, model routing, tool-call emulation) is already proven in
+  `gemini-web2api`; Electron focuses on accounts/sessions/gateway/UI. If ever needed, the engine
+  can be swapped for a TS transport without changing the `gateway.ts` contract.
+- **Cookies sync from the Electron session** (`session.cookies`), not decrypted from a browser DB.
+- **`gemini-auto` avoided as default** — observed: non-stream requests sometimes hang >100 s;
+  `gemini-4-argon` is consistently 3–9 s.
+- **Tests/e2e always use a temp `GEMINIMUX_DATA_DIR` + their own gateway port** (default 18791)
+  so they can safely run alongside a real installed instance (`%APPDATA%\GeminiMux`, port 8791).
