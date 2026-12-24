@@ -266,6 +266,144 @@ test('modelsPayload: filter by scope + id asing tetap muncul', () => {
   assert.deepEqual(scoped.data.map((m) => m.id).sort(), ['gemini-helium', 'model-custom'])
 })
 
+test('modelChain: fallback urutan + scope + roster + auto eskalasi', () => {
+  assert.deepEqual(core.modelChain({ primary: 'gemini-4-argon', requested: 'gemini-4-argon' }), [
+    'gemini-4-argon',
+    'gemini-4-neon',
+    'gemini-4-carbon',
+    'gemini-helium'
+  ])
+  assert.deepEqual(core.modelChain({ primary: 'gemini-4-argon', requested: 'gemini-4-argon', allowed: ['gemini-4-argon'] }), [
+    'gemini-4-argon'
+  ])
+  assert.deepEqual(core.modelChain({ primary: 'gemini-4-neon', requested: 'gemini-4-neon', roster: ['gemini-4-neon', 'gemini-helium'] }), [
+    'gemini-4-neon',
+    'gemini-helium'
+  ])
+  assert.deepEqual(core.modelChain({ primary: 'gemini-auto', requested: 'gemini-auto' }), [
+    'gemini-helium',
+    'gemini-4-neon',
+    'gemini-4-carbon'
+  ])
+  const c = core.modelChain({ primary: 'gemini-flash-lite', requested: 'gemini-flash-lite', roster: ['gemini-4-neon'] })
+  assert.equal(c[0], 'gemini-4-neon')
+})
+
+test('rosterCanonical + accountTierFromRoster', () => {
+  const roster = [
+    { id: 'gemini-4-neon', description: 'Deeper analysis' },
+    { id: 'neon', description: 'Alias for gemini-4-neon' },
+    { id: 'argon', description: 'Alias for gemini-4-argon' },
+    { id: 'gemini-4-argon', description: 'Frontier' },
+    { id: 'gemini-4-carbon', description: 'Long-horizon' },
+    { id: 'carbon', description: 'Alias' },
+    { id: 'gemini-3.5-flash', description: 'Alias for gemini-3.6-flash' }
+  ]
+  assert.deepEqual(core.rosterCanonical(roster), ['gemini-4-neon', 'gemini-4-argon', 'gemini-4-carbon'])
+  assert.equal(core.accountTierFromRoster(['gemini-4-neon', 'gemini-4-carbon']), 'ultra')
+  assert.equal(core.accountTierFromRoster(['gemini-4-neon']), 'pro')
+  assert.equal(core.accountTierFromRoster(['gemini-helium']), 'free')
+})
+
+test('modelsPayload: roster dinamis, alias dibuang, katalog disaring, scope', () => {
+  const roster = [
+    { id: 'gemini-4-neon', description: 'neon' },
+    { id: 'neon', description: 'Alias for gemini-4-neon' },
+    { id: 'gemini-4-carbon', description: 'carbon' },
+    { id: 'gemini-3.7-flash', description: 'Legacy everyday slot, now served by Gemini Helium' }
+  ]
+  const all = core.modelsPayload(null, roster)
+  const ids = all.data.map((m) => m.id)
+  assert.ok(ids.includes('gemini-4-neon') && ids.includes('gemini-4-carbon'))
+  assert.ok(ids.includes('gemini-3.7-flash'))
+  assert.ok(!ids.includes('neon'))
+  assert.ok(!ids.includes('gemini-helium'))
+  const scoped = core.modelsPayload(['gemini-4-carbon'], roster)
+  assert.deepEqual(scoped.data.map((m) => m.id), ['gemini-4-carbon'])
+})
+
+test('cooldownPenaltyMs + estimateTokens', () => {
+  assert.equal(core.cooldownPenaltyMs('timeout'), 45000)
+  assert.equal(core.cooldownPenaltyMs('429'), 60000)
+  assert.equal(core.cooldownPenaltyMs('5xx'), 20000)
+  assert.equal(core.cooldownPenaltyMs('other'), 15000)
+  assert.equal(core.estimateTokens('abcdefgh'), 2)
+  assert.equal(core.estimateTokens(''), 1)
+})
+
+test('anthropicToChat + anthropicResponse + anthropicSse', () => {
+  const conv = core.anthropicToChat({
+    model: 'gemini-4-neon',
+    max_tokens: 256,
+    stream: true,
+    system: [{ type: 'text', text: 'kamu asisten' }],
+    messages: [
+      { role: 'user', content: 'halo' },
+      { role: 'assistant', content: [{ type: 'text', text: 'hai' }] },
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: 'lihat ini' },
+          { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AAAA' } }
+        ]
+      }
+    ]
+  })
+  assert.equal(conv.model, 'gemini-4-neon')
+  assert.equal(conv.stream, true)
+  assert.equal(conv.messages[0].role, 'system')
+  assert.equal(conv.messages[0].content, 'kamu asisten')
+  assert.equal(conv.messages[1].content, 'halo')
+  assert.equal(conv.messages[2].role, 'assistant')
+  assert.equal(conv.messages[2].content, 'hai')
+  assert.ok(Array.isArray(conv.messages[3].content))
+  assert.equal(conv.messages[3].content[1].image_url.url, 'data:image/png;base64,AAAA')
+  const resp = core.anthropicResponse('jawab', 'gemini-4-neon', { inputTokens: 3 })
+  assert.equal(resp.type, 'message')
+  assert.equal(resp.content[0].text, 'jawab')
+  assert.equal(resp.usage.input_tokens, 3)
+  const sse = core.anthropicSse('jawab', 'gemini-4-neon')
+  assert.ok(sse.includes('event: message_start') && sse.includes('event: content_block_delta') && sse.includes('event: message_stop'))
+})
+
+test('responsesToChat + responsesObject + responsesSse', () => {
+  const conv = core.responsesToChat({
+    model: 'gemini-4-neon',
+    instructions: 'singkat',
+    input: [{ role: 'user', content: [{ type: 'input_text', text: 'halo' }] }],
+    stream: true
+  })
+  assert.equal(conv.messages[0].role, 'system')
+  assert.equal(conv.messages[1].content, 'halo')
+  assert.equal(conv.stream, true)
+  assert.equal(core.responsesToChat({ model: 'x', input: 'tes' }).messages[0].content, 'tes')
+  const obj = core.responsesObject('jawab', 'gemini-4-neon')
+  assert.equal(obj.object, 'response')
+  assert.equal(obj.output[0].content[0].text, 'jawab')
+  assert.equal(obj.output_text, 'jawab')
+  const sse = core.responsesSse('jawab', 'gemini-4-neon')
+  assert.ok(sse.includes('event: response.output_text.delta') && sse.includes('event: response.completed'))
+})
+
+test('applyResponseFormat + logsToCsv', () => {
+  const msgs = [{ role: 'user', content: 'halo' }]
+  assert.equal(core.applyResponseFormat(msgs, null).length, 1)
+  const jo = core.applyResponseFormat(msgs, { type: 'json_object' })
+  assert.equal(jo.length, 2)
+  assert.equal(jo[0].role, 'system')
+  assert.ok(/JSON/.test(String(jo[0].content)))
+  const js = core.applyResponseFormat(msgs, { type: 'json_schema', json_schema: { name: 'hasil', schema: { type: 'object', properties: { a: { type: 'string' } } } } })
+  assert.ok(String(js[0].content).includes('hasil') && String(js[0].content).includes('"a"'))
+  const csv = core.logsToCsv([
+    { ts: Date.UTC(2026, 0, 2, 3, 4, 5), endpoint: '/v1/chat/completions', key: 'bot, "1"', keyPrefix: 'gm_xx', model: 'gemini-4-neon', account: 'Akun 1', ok: true, status: 200, ms: 12, stream: false, error: '' }
+  ])
+  const lines = csv.split('\r\n')
+  assert.equal(lines.length, 2)
+  assert.ok(lines[0].startsWith('time,endpoint,key,'))
+  assert.ok(lines[1].includes('"bot, ""1"""'))
+  assert.ok(lines[1].includes('2026-01-02T03:04:05.000Z'))
+})
+
 async function atest(name, fn) {
   try {
     await fn()

@@ -310,14 +310,136 @@ async function main() {
     'ids=' + (mmj.data || []).map((m) => m.id).join(',')
   )
 
+  // --- v0.5.0: roster dinamis + validasi model + pin akun ---
+  const sRoster = await waitFor(async () => {
+    const stt = await ev('window.geminimux.getState()')
+    return stt.models && stt.models.length >= 6 && stt.accounts[0]?.modelCount > 0 ? stt : null
+  }, 10000, 400).catch(() => null)
+  check(
+    'roster: state.models dari engine (>= 6) + tier & modelCount akun',
+    !!sRoster && (sRoster.models?.length || 0) >= 6 && !!sRoster.accounts[0].tier && sRoster.accounts[0].modelCount > 6,
+    `models=${sRoster?.models?.length} tier=${sRoster?.accounts?.[0]?.tier} count=${sRoster?.accounts?.[0]?.modelCount}`
+  )
+  const rm = await fetch(base + '/models', { headers: H })
+  const rmj = await rm.json().catch(() => ({}))
+  const rmIds = (rmj.data || []).map((m) => m.id)
+  check('GET /v1/models pakai roster engine (neon + helium ada)', rmIds.includes('gemini-4-neon') && rmIds.includes('gemini-helium'), rmIds.slice(0, 8).join(','))
+  const badModel = await fetch(base + '/chat/completions', {
+    method: 'POST',
+    headers: { ...H, 'content-type': 'application/json' },
+    body: JSON.stringify({ model: 'model-ngawur-xyz', messages: [{ role: 'user', content: 'hi' }] })
+  })
+  const badModelJ = await badModel.json().catch(() => ({}))
+  check('model gak ada di roster -> 400 model_not_found', badModel.status === 400 && badModelJ?.error?.type === 'model_not_found', `status=${badModel.status}`)
+
+  const pinOk = await fetch(base + '/chat/completions', {
+    method: 'POST',
+    headers: { ...H, 'content-type': 'application/json', 'x-geminimux-account': 'Akun Uji' },
+    body: JSON.stringify({ model: 'gemini-4-neon', messages: [{ role: 'user', content: 'Reply with exactly one word: PIN-OK' }] })
+  })
+  const pinJ = await pinOk.json().catch(() => ({}))
+  check('X-GeminiMux-Account pin -> 200 + PIN-OK', pinOk.status === 200 && String(pinJ?.choices?.[0]?.message?.content || '').includes('PIN-OK'), `status=${pinOk.status}`)
+  const pinBad = await fetch(base + '/chat/completions', {
+    method: 'POST',
+    headers: { ...H, 'content-type': 'application/json', 'x-geminimux-account': 'akun-hantu' },
+    body: JSON.stringify({ model: 'gemini-4-neon', messages: [{ role: 'user', content: 'hi' }] })
+  })
+  const pinBadJ = await pinBad.json().catch(() => ({}))
+  check('pin akun gak ada -> 400 account_not_found', pinBad.status === 400 && pinBadJ?.error?.type === 'account_not_found', `status=${pinBad.status}`)
+
+  // --- Anthropic /v1/messages (x-api-key) ---
+  const am = await fetch(base + '/messages', {
+    method: 'POST',
+    headers: { 'x-api-key': k.key, 'content-type': 'application/json' },
+    body: JSON.stringify({ model: 'gemini-4-neon', max_tokens: 64, messages: [{ role: 'user', content: 'Reply with exactly one word: ANTH-OK' }] })
+  })
+  const amJ = await am.json().catch(() => ({}))
+  check('/v1/messages (Anthropic) non-stream -> 200 + ANTH-OK', am.status === 200 && amJ?.type === 'message' && String(amJ?.content?.[0]?.text || '').includes('ANTH-OK'), `status=${am.status}`)
+  const ams = await fetch(base + '/messages', {
+    method: 'POST',
+    headers: { 'x-api-key': k.key, 'content-type': 'application/json' },
+    body: JSON.stringify({ model: 'gemini-4-neon', max_tokens: 64, stream: true, messages: [{ role: 'user', content: 'Reply with exactly one word: ANTH-SSE' }] })
+  })
+  const amsText = await ams.text()
+  check(
+    '/v1/messages stream -> SSE Anthropic (message_start / content_block_delta / message_stop)',
+    ams.status === 200 && amsText.includes('event: message_start') && amsText.includes('content_block_delta') && amsText.includes('message_stop'),
+    `status=${ams.status}`
+  )
+
+  // --- OpenAI /v1/responses ---
+  const rp = await fetch(base + '/responses', {
+    method: 'POST',
+    headers: { ...H, 'content-type': 'application/json' },
+    body: JSON.stringify({ model: 'gemini-4-neon', input: 'Reply with exactly one word: RESP-OK' })
+  })
+  const rpJ = await rp.json().catch(() => ({}))
+  check(
+    '/v1/responses non-stream -> 200 + RESP-OK',
+    rp.status === 200 && rpJ?.object === 'response' && String(rpJ?.output_text || rpJ?.output?.[0]?.content?.[0]?.text || '').includes('RESP-OK'),
+    `status=${rp.status}`
+  )
+
+  // --- JSON mode (response_format json_object) ---
+  const jr = await fetch(base + '/chat/completions', {
+    method: 'POST',
+    headers: { ...H, 'content-type': 'application/json' },
+    body: JSON.stringify({
+      model: 'gemini-4-neon',
+      response_format: { type: 'json_object' },
+      messages: [{ role: 'user', content: 'Balas HANYA JSON: {"status":"json-ok","angka":42}' }]
+    })
+  })
+  const jrJ = await jr.json().catch(() => ({}))
+  let jsonOk = false
+  try {
+    const parsed = JSON.parse(String(jrJ?.choices?.[0]?.message?.content || '').replace(/^```(json)?\s*|\s*```$/g, ''))
+    jsonOk = parsed?.status === 'json-ok' && parsed?.angka === 42
+  } catch {
+    jsonOk = false
+  }
+  check('response_format json_object -> konten JSON valid', jr.status === 200 && jsonOk, `status=${jr.status}`)
+
+  // --- /metrics + updateKey/rotateKey ---
+  const rootUrl = base.replace(/\/v1$/, '')
+  const metRes = await fetch(rootUrl + '/metrics')
+  const metJ = await metRes.json().catch(() => ({}))
+  check('GET /metrics -> stats request + pool + accounts', metRes.status === 200 && metJ?.ok === true && metJ?.stats?.requests >= 3 && Array.isArray(metJ?.accounts), `requests=${metJ?.stats?.requests}`)
+
+  const ku = await ev(`(async () => {
+    const c = await window.geminimux.createKey({ label: 'rotate-test', hourlyLimit: 5 })
+    await window.geminimux.updateKey(c.id, { label: 'rotate-test', hourlyLimit: 9, dailyLimit: 20, models: ['gemini-helium'], endpoints: ['chat'] })
+    const st1 = await window.geminimux.getState()
+    const k1 = st1.apiKeys.find((x) => x.id === c.id)
+    const newKey = await window.geminimux.rotateKey(c.id)
+    const st2 = await window.geminimux.getState()
+    const k2 = st2.apiKeys.find((x) => x.id === c.id)
+    return { id: c.id, oldKey: c.key, newKey, k1, k2 }
+  })()`)
+  const oldTry = await fetch(rootUrl + '/v1/models', { headers: { authorization: 'Bearer ' + ku.oldKey } })
+  const newTry = await fetch(rootUrl + '/v1/models', { headers: { authorization: 'Bearer ' + ku.newKey } })
+  check(
+    'updateKey (label/limit/scope) + rotateKey (key lama 401, baru 200)',
+    ku.k1?.hourlyLimit === 9 &&
+      ku.k1?.dailyLimit === 20 &&
+      ku.k1?.scope?.models?.[0] === 'gemini-helium' &&
+      ku.k1?.scope?.endpoints?.[0] === 'chat' &&
+      ku.k2?.prefix === String(ku.newKey).slice(0, 8) &&
+      ku.newKey !== ku.oldKey &&
+      oldTry.status === 401 &&
+      newTry.status === 200,
+    `old=${oldTry.status} new=${newTry.status} prefix=${ku.k2?.prefix}`
+  )
+  await ev(`window.geminimux.deleteKey(${JSON.stringify(ku.id)})`)
+
   // --- Logs modal via UI (request inspector + engine log) ---
   await ev(`[...document.querySelectorAll('.topbar button')].find(b => b.textContent.includes('Logs')).click()`)
   await sleep(500)
   const logCount = await waitFor(() => ev(`document.querySelectorAll('.modal .log-row:not(.log-head)').length`), 8000, 300).catch(() => 0)
   const logText = (await ev(`document.querySelector('.modal')?.innerText || ''`)).toLowerCase()
   check(
-    'Logs modal: request inspector keisi + engine log kebaca',
-    logCount >= 3 && logText.includes('chat/completions') && logText.includes('engine log'),
+    'Logs modal: request inspector live + stats + engine log kebaca',
+    logCount >= 3 && logText.includes('chat/completions') && logText.includes('engine log') && logText.includes('p95') && logText.includes('per akun'),
     `rows=${logCount}`
   )
   await shot('08-logs.png')

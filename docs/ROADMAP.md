@@ -1,5 +1,47 @@
 # Roadmap GeminiMux
 
+## v0.5.0 — model intelligence, Anthropic/Responses compat, UI polish, reliability
+
+Test status: `npm test` 20 unit + 9 MCP pass · `npm run test:e2e` **43/43 pass** (live) ·
+`test:packaged` pass · `npm run dist` → `GeminiMux-Setup-0.5.0.exe`.
+
+### A. Model intelligence & routing
+- [x] **Dynamic roster per account** — `EngineManager.fetchRoster()` reads `/v1/models` after
+      start; ids stored on `StoredAccount.models`; `GET /v1/models` + UI pickers use the roster;
+      `rosterCanonical()` filters aliases; `assertModelKnown()` → 400 `model_not_found`
+- [x] **Default model → `gemini-4-neon`**; catalog re-ranked per AA Index v5.0.1 (Neon 61 >
+      Carbon 59–60 > Helium 55 > Argon 50); descriptions updated
+- [x] **Fallback chain** — `modelChain()`: primary → `gemini-4-neon → gemini-4-carbon →
+      gemini-helium`, filtered by scope + roster; `gemini-auto` expands to Helium → Neon → Carbon;
+      60 s per-model timeout (was 120 s flat)
+- [x] **Error-type cooldowns** — timeout 45 s, 429 60 s, 5xx 20 s, network 15 s
+- [x] **Account pinning** — `X-GeminiMux-Account` header (chat, messages, responses, panel, group)
+- [x] **Account tier & roster count** — `accountTierFromRoster()` shown in sidebar / Settings
+
+### B. API compatibility & integrations
+- [x] **Anthropic `/v1/messages`** — `x-api-key` auth, system blocks, image blocks, non-stream JSON
+      and SSE (`message_start`, `content_block_delta`, `message_delta`, `message_stop`)
+- [x] **OpenAI `/v1/responses`** — string/array input, `instructions`, non-stream + SSE events
+- [x] **JSON mode** — `response_format` json_object / json_schema
+- [x] **`GET /metrics`** — JSON monitoring snapshot
+- [x] **MCP** — `gemini_groupchat`, `gemini_models`, `gemini_logs` added (5 tools total)
+
+### C. UI/UX & observability
+- [x] **Markdown rendering** (Playground, Panel, Group Room) with copy buttons + external links
+- [x] **Playground history + prompt library** persisted in localStorage
+- [x] **Logs live push**, search filter, stats (success %, avg, p95), breakdown per account/model,
+      JSON/CSV export
+- [x] **Key scope editor + rotate** for existing keys
+- [x] **Light theme "Paper"** with measured contrast (all pairs ≥ 4.5)
+- [x] Account tier pill + model count in sidebar
+
+### D. Reliability & security
+- [x] **Engine watchdog** with exponential backoff (5 s → 120 s) + `app.log` (1 MB rotate) and
+      crash handlers
+- [x] **Encrypted Discord webhook** (safeStorage) — excluded from vault export
+- [ ] Code signing — needs a certificate (kept as a manual step)
+- [ ] App PIN lock — deferred (safeStorage webhook hardening shipped instead)
+
 ## v0.4.0 — observability, key scopes, Discord alerts, multi-turn Playground, auto-update
 
 Test status: `npm test` 13 unit + 7 MCP pass · `npm run test:e2e` **32/32 pass** (live) ·
@@ -109,16 +151,14 @@ dir, gateway port 18791) · `test:packaged` pass · `npm run dist` → `GeminiMu
 
 - [ ] **Full auto re-login** — currently only logout detection + notification + manual Log in
       again button
-- [ ] **Per-account quota/tier** from the web page (shown in the sidebar + quota-aware pool
-      selection)
+- [ ] **Per-account quota from the web page** — tier is currently inferred from the roster
+      (carbon → ultra, neon/argon → pro); real quota numbers still unread
 - [ ] **Working vision** — wait for `gemini-web2api` upload fix (1003); watch for new engine
       releases
 - [ ] **MCP over HTTP/SSE** (currently stdio); maybe `gemini_groupchat` tool
-- [ ] **Light theme** — tokens must be re-measured (never a raw invert of `DESIGN.md`)
 - [ ] **Code signing** installer (fewer SmartScreen warnings)
 - [ ] **E2E UI**: vault export/import (native dialogs need stubs), Playground multi-turn modal
-- [ ] **Scope editor for existing keys** (currently scope is set at creation time only)
-- [ ] **Live log push** (Logs modal is pull/refresh; could stream via IPC)
+- [ ] **Live log push for engine.log** (request inspector is live; engine tail still pull)
 
 ## Architecture decisions
 

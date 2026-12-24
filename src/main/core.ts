@@ -254,14 +254,25 @@ export function sseContentDeltas(buffer: string): { deltas: string[]; rest: stri
   return { deltas, rest }
 }
 
-export function modelsPayload(only?: string[] | null): { object: 'list'; data: { id: string; object: 'model'; created: number; owned_by: string; description: string }[] } {
-  const base = MODELS.map((m) => ({
+export function modelsPayload(
+  only?: string[] | null,
+  roster?: RosterEntry[] | null
+): { object: 'list'; data: { id: string; object: 'model'; created: number; owned_by: string; description: string }[] } {
+  const rIds = Array.isArray(roster) && roster.length ? new Set(roster.map((x) => String(x.id))) : null
+  const base = MODELS.filter((m) => !rIds || rIds.has(m.id)).map((m) => ({
     id: m.id,
     object: 'model' as const,
     created: 1700000000,
     owned_by: 'google',
     description: m.description
   }))
+  if (Array.isArray(roster) && roster.length) {
+    for (const id of rosterCanonical(roster)) {
+      if (base.some((m) => m.id === id)) continue
+      const desc = roster.find((r) => r.id === id)?.description || 'model dari roster engine'
+      base.push({ id, object: 'model', created: 1700000000, owned_by: 'google', description: desc })
+    }
+  }
   const allow = Array.isArray(only) ? only.map((x) => String(x).trim()).filter(Boolean) : []
   if (!allow.length) return { object: 'list', data: base }
   const ids = new Set(allow)
@@ -272,4 +283,346 @@ export function modelsPayload(only?: string[] | null): { object: 'list'; data: {
     }
   }
   return { object: 'list', data }
+}
+
+// ---------- roster engine & model fallback ----------
+
+export interface RosterEntry {
+  id: string
+  description?: string
+}
+
+/** Rantai fallback default kalau model yang diminta gagal/timeout (urutan kualitas). */
+export const FALLBACK_CHAIN = ['gemini-4-neon', 'gemini-4-carbon', 'gemini-helium']
+/** Rantai buat `gemini-auto`: mulai paling murah/cepat, naik kalau gagal. */
+export const AUTO_CHAIN = ['gemini-helium', 'gemini-4-neon', 'gemini-4-carbon']
+
+/** Ambil id kanonik dari roster engine: buang alias (deskripsi "Alias for …") & id non gemini-*. */
+export function rosterCanonical(roster: RosterEntry[]): string[] {
+  const out: string[] = []
+  const seen = new Set<string>()
+  for (const r of roster || []) {
+    const id = String(r?.id || '').trim()
+    if (!id || seen.has(id)) continue
+    const d = String(r?.description || '').trim()
+    if (/^alias\b/i.test(d)) continue
+    if (!/^gemini-/.test(id)) continue
+    seen.add(id)
+    out.push(id)
+  }
+  return out
+}
+
+/** Tebak tier akun dari model yang muncul di rosternya. */
+export function accountTierFromRoster(ids: string[]): 'ultra' | 'pro' | 'free' {
+  const s = new Set(ids.map((x) => String(x)))
+  if (s.has('gemini-4-carbon')) return 'ultra'
+  if (s.has('gemini-4-neon') || s.has('gemini-4-argon')) return 'pro'
+  return 'free'
+}
+
+/**
+ * Urutan model yang dicoba buat satu akun: utama → fallback.
+ * `gemini-auto` di-expand jadi rantai eskalasi (Helium → Neon → Carbon).
+ * `allowed` (scope key) & `roster` (id yang ada di akun) jadi filter; selalu minimal 1 item.
+ */
+export function modelChain(opts: {
+  primary: string
+  requested?: string | null
+  allowed?: string[] | null
+  roster?: string[] | null
+}): string[] {
+  const allowed = Array.isArray(opts.allowed) && opts.allowed.length ? new Set(opts.allowed) : null
+  const roster = Array.isArray(opts.roster) && opts.roster.length ? new Set(opts.roster) : null
+  const ok = (m: string): boolean => (!allowed || allowed.has(m)) && (!roster || roster.has(m))
+  const out: string[] = []
+  const push = (m: string): void => {
+    if (m && ok(m) && !out.includes(m)) out.push(m)
+  }
+  const req = String(opts.requested || '').trim()
+  if (req === 'gemini-auto') {
+    for (const m of AUTO_CHAIN) push(m)
+  } else {
+    push(opts.primary)
+  }
+  for (const m of FALLBACK_CHAIN) push(m)
+  if (!out.length) out.push(opts.primary)
+  return out
+}
+
+export type CooldownKind = 'timeout' | '429' | '5xx' | 'network' | 'other'
+
+/** Lama cooldown akun setelah gagal, tergantung jenis error. */
+export function cooldownPenaltyMs(kind: CooldownKind): number {
+  switch (kind) {
+    case 'timeout':
+      return 45000
+    case '429':
+      return 60000
+    case '5xx':
+      return 20000
+    case 'network':
+      return 15000
+    default:
+      return 15000
+  }
+}
+
+export function estimateTokens(text: string): number {
+  return Math.max(1, Math.ceil(String(text || '').length / 4))
+}
+
+// ---------- kompatibilitas Anthropic /v1/messages & OpenAI /v1/responses ----------
+
+export interface ChatMsgLike {
+  role: string
+  content: unknown
+}
+
+function blocksText(content: unknown): string {
+  if (typeof content === 'string') return content
+  if (!Array.isArray(content)) return ''
+  return content
+    .map((b: any) => {
+      if (typeof b === 'string') return b
+      if (b?.type === 'text') return String(b.text ?? '')
+      return ''
+    })
+    .filter(Boolean)
+    .join('\n')
+}
+
+/** Body Anthropic Messages -> bentuk chat completions internal. */
+export function anthropicToChat(body: any): { model: string; messages: ChatMsgLike[]; stream: boolean; maxTokens: number } {
+  const messages: ChatMsgLike[] = []
+  const sys = blocksText(body?.system)
+  if (sys.trim()) messages.push({ role: 'system', content: sys })
+  for (const m of Array.isArray(body?.messages) ? body.messages : []) {
+    const role = m?.role === 'assistant' ? 'assistant' : 'user'
+    if (Array.isArray(m?.content)) {
+      const parts: any[] = []
+      for (const b of m.content) {
+        if (b?.type === 'text') parts.push({ type: 'text', text: String(b.text ?? '') })
+        else if (b?.type === 'image' && b?.source?.type === 'base64') {
+          parts.push({
+            type: 'image_url',
+            image_url: { url: `data:${b.source.media_type || 'image/png'};base64,${b.source.data || ''}` }
+          })
+        }
+      }
+      const hasImg = parts.some((p) => p.type === 'image_url')
+      messages.push({
+        role,
+        content: hasImg ? parts : parts.filter((p) => p.type === 'text').map((p) => p.text).join('\n')
+      })
+    } else {
+      messages.push({ role, content: String(m?.content ?? '') })
+    }
+  }
+  return {
+    model: String(body?.model || ''),
+    messages,
+    stream: body?.stream === true,
+    maxTokens: Math.max(1, Math.floor(Number(body?.max_tokens) || 1024))
+  }
+}
+
+export function anthropicResponse(
+  text: string,
+  model: string,
+  usage?: { inputTokens?: number; outputTokens?: number }
+): unknown {
+  return {
+    id: 'msg_' + Math.random().toString(36).slice(2, 14),
+    type: 'message',
+    role: 'assistant',
+    model,
+    content: [{ type: 'text', text }],
+    stop_reason: 'end_turn',
+    stop_sequence: null,
+    usage: {
+      input_tokens: usage?.inputTokens ?? 0,
+      output_tokens: usage?.outputTokens ?? estimateTokens(text)
+    }
+  }
+}
+
+function sseBlock(type: string, data: unknown): string {
+  return `event: ${type}\ndata: ${JSON.stringify(data)}\n\n`
+}
+
+/** SSE Anthropic buat jawaban penuh (satu text_delta). */
+export function anthropicSse(text: string, model: string): string {
+  const msgId = 'msg_' + Math.random().toString(36).slice(2, 14)
+  const out = Math.max(1, estimateTokens(text))
+  return [
+    sseBlock('message_start', {
+      type: 'message_start',
+      message: {
+        id: msgId,
+        type: 'message',
+        role: 'assistant',
+        model,
+        content: [],
+        stop_reason: null,
+        stop_sequence: null,
+        usage: { input_tokens: 0, output_tokens: 0 }
+      }
+    }),
+    sseBlock('content_block_start', { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } }),
+    sseBlock('content_block_delta', { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } }),
+    sseBlock('content_block_stop', { type: 'content_block_stop', index: 0 }),
+    sseBlock('message_delta', {
+      type: 'message_delta',
+      delta: { stop_reason: 'end_turn', stop_sequence: null },
+      usage: { output_tokens: out }
+    }),
+    sseBlock('message_stop', { type: 'message_stop' })
+  ].join('')
+}
+
+/** Body OpenAI Responses (/v1/responses) -> bentuk chat completions internal. */
+export function responsesToChat(body: any): { model: string; messages: ChatMsgLike[]; stream: boolean } {
+  const messages: ChatMsgLike[] = []
+  const instr = blocksText(body?.instructions)
+  if (instr.trim()) messages.push({ role: 'system', content: instr })
+  const toText = (c: unknown): string => {
+    if (typeof c === 'string') return c
+    if (Array.isArray(c)) {
+      return c
+        .map((b: any) => (b?.type === 'input_text' || b?.type === 'text' ? String(b.text ?? '') : ''))
+        .filter(Boolean)
+        .join('\n')
+    }
+    return ''
+  }
+  const input = body?.input
+  if (typeof input === 'string') messages.push({ role: 'user', content: input })
+  else if (Array.isArray(input)) {
+    for (const it of input) {
+      if (typeof it === 'string') {
+        messages.push({ role: 'user', content: it })
+        continue
+      }
+      const role = it?.role === 'assistant' ? 'assistant' : it?.role === 'system' || it?.role === 'developer' ? 'system' : 'user'
+      messages.push({ role, content: toText(it?.content ?? it?.text ?? '') })
+    }
+  }
+  return { model: String(body?.model || ''), messages, stream: body?.stream === true }
+}
+
+export function responsesObject(text: string, model: string, id?: string): unknown {
+  const respId = id || 'resp_' + Math.random().toString(36).slice(2, 14)
+  const msgId = 'msg_' + Math.random().toString(36).slice(2, 14)
+  const out = estimateTokens(text)
+  return {
+    id: respId,
+    object: 'response',
+    created_at: Math.floor(Date.now() / 1000),
+    status: 'completed',
+    model,
+    output: [
+      {
+        id: msgId,
+        type: 'message',
+        status: 'completed',
+        role: 'assistant',
+        content: [{ type: 'output_text', text, annotations: [] }]
+      }
+    ],
+    output_text: text,
+    usage: { input_tokens: 0, output_tokens: out, total_tokens: out }
+  }
+}
+
+/** SSE OpenAI Responses buat jawaban penuh. */
+export function responsesSse(text: string, model: string): string {
+  const respId = 'resp_' + Math.random().toString(36).slice(2, 14)
+  const msgId = 'msg_' + Math.random().toString(36).slice(2, 14)
+  const final = responsesObject(text, model, respId)
+  const item = (final as any).output[0]
+  const inProgress = { ...(final as any), status: 'in_progress', output: [] }
+  return [
+    sseBlock('response.created', { type: 'response.created', response: inProgress }),
+    sseBlock('response.in_progress', { type: 'response.in_progress', response: inProgress }),
+    sseBlock('response.output_item.added', {
+      type: 'response.output_item.added',
+      output_index: 0,
+      item: { id: msgId, type: 'message', status: 'in_progress', role: 'assistant', content: [] }
+    }),
+    sseBlock('response.content_part.added', {
+      type: 'response.content_part.added',
+      item_id: msgId,
+      output_index: 0,
+      content_index: 0,
+      part: { type: 'output_text', text: '', annotations: [] }
+    }),
+    sseBlock('response.output_text.delta', {
+      type: 'response.output_text.delta',
+      item_id: msgId,
+      output_index: 0,
+      content_index: 0,
+      delta: text
+    }),
+    sseBlock('response.output_text.done', {
+      type: 'response.output_text.done',
+      item_id: msgId,
+      output_index: 0,
+      content_index: 0,
+      text
+    }),
+    sseBlock('response.content_part.done', {
+      type: 'response.content_part.done',
+      item_id: msgId,
+      output_index: 0,
+      content_index: 0,
+      part: { type: 'output_text', text, annotations: [] }
+    }),
+    sseBlock('response.output_item.done', { type: 'response.output_item.done', output_index: 0, item }),
+    sseBlock('response.completed', { type: 'response.completed', response: final })
+  ].join('')
+}
+
+/** Tambahin instruksi JSON ke messages kalau request pakai `response_format`. */
+export function applyResponseFormat(messages: ChatMsgLike[], rf: any): ChatMsgLike[] {
+  const t = String(rf?.type || '')
+  if (t !== 'json_object' && t !== 'json_schema') return messages
+  let instr = 'Balas HANYA dengan satu objek JSON valid. Tanpa teks pembuka/penutup, tanpa code fence.'
+  if (t === 'json_schema') {
+    const js = rf?.json_schema || {}
+    const schema = js.schema ?? rf?.json_schema ?? null
+    if (js.name) instr += ` Skema: ${js.name}.`
+    if (schema) instr += ` Ikuti JSON Schema ini: ${JSON.stringify(schema)}`
+  }
+  return [{ role: 'system', content: instr }, ...messages]
+}
+
+// ---------- log export ----------
+
+function csvCell(v: unknown): string {
+  const s = String(v ?? '')
+  return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s
+}
+
+/** Export request inspector ke CSV (header + baris). */
+export function logsToCsv(entries: { ts: number; endpoint: string; key: string; keyPrefix: string; model: string; account: string; ok: boolean; status: number; ms: number; stream: boolean; error?: string }[]): string {
+  const head = ['time', 'endpoint', 'key', 'key_prefix', 'model', 'account', 'ok', 'status', 'ms', 'stream', 'error']
+  const rows = entries.map((e) =>
+    [
+      new Date(e.ts).toISOString(),
+      e.endpoint,
+      e.key,
+      e.keyPrefix,
+      e.model,
+      e.account,
+      e.ok ? 'true' : 'false',
+      e.status,
+      e.ms,
+      e.stream ? 'true' : 'false',
+      e.error || ''
+    ]
+      .map(csvCell)
+      .join(',')
+  )
+  return [head.join(','), ...rows].join('\r\n')
 }

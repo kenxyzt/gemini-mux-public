@@ -30,8 +30,8 @@ const stub = `
   const hoursB = [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,0,0,1,2]
   const state = {
     accounts: [
-      { id: 'a1', label: 'Pro — Argon', email: 'pro@demo.dev', loggedIn: true, allowApi: true, createdAt: now - 86400000, lastCheck: now, defaultModel: null, engine: { running: true, port: 18081, healthy: true } },
-      { id: 'a2', label: 'Free — Helium', email: 'free@demo.dev', loggedIn: true, allowApi: true, createdAt: now - 3600000, lastCheck: now, defaultModel: 'gemini-helium', engine: { running: true, port: 18082, healthy: true } }
+      { id: 'a1', label: 'Pro — Argon', email: 'pro@demo.dev', loggedIn: true, allowApi: true, createdAt: now - 86400000, lastCheck: now, defaultModel: null, tier: 'pro', modelCount: 21, engine: { running: true, port: 18081, healthy: true } },
+      { id: 'a2', label: 'Free — Helium', email: 'free@demo.dev', loggedIn: true, allowApi: true, createdAt: now - 3600000, lastCheck: now, defaultModel: 'gemini-helium', tier: 'free', modelCount: 12, engine: { running: true, port: 18082, healthy: true } }
     ],
     activeAccountId: null,
     apiKeys: [
@@ -41,7 +41,13 @@ const stub = `
     gateway: { running: true, host: '127.0.0.1', port: 8791, baseUrl: 'http://127.0.0.1:8791/v1', error: null },
     settings: { gatewayPort: 8791, autoStart: false, temporaryChats: false, discordWebhook: '' },
     dataDir: 'C:\\\\Users\\\\demo\\\\AppData\\\\Roaming\\\\GeminiMux',
-    version: '0.4.0'
+    version: '0.5.0',
+    models: [
+      { id: 'gemini-4-neon', label: 'Gemini 4 Neon', description: 'Terbaik overall — coding agent & multi-step reasoning (AA 61)', tier: 'pro', accounts: ['Pro — Argon'] },
+      { id: 'gemini-4-carbon', label: 'Gemini 4 Carbon', description: 'Long-context & agentic reasoning berat (AA 59–60)', tier: 'ultra', accounts: ['Pro — Argon'] },
+      { id: 'gemini-helium', label: 'Gemini Helium', description: 'Cepat & murah buat volume tinggi (AA 55; dulu Hydrogen)', tier: 'free', accounts: ['Pro — Argon', 'Free — Helium'] },
+      { id: 'gemini-4-argon', label: 'Gemini 4 Argon', description: 'Frontier generasi pertama (AA 50)', tier: 'pro', accounts: ['Pro — Argon'] }
+    ]
   }
   const logs = [
     { id: 'l1', ts: now - 2000, endpoint: '/v1/chat/completions', key: 'bot-hama', keyPrefix: 'gm_1a2b3c', model: 'gemini-4-argon', account: 'Pro — Argon', ok: true, status: 200, ms: 4120, stream: false },
@@ -89,10 +95,14 @@ const stub = `
     onPanelEvent: unsub,
     onGroupEvent: unsub,
     createKey: () => Promise.resolve({ id: 'kx', key: 'gm_demo' }),
+    updateKey: () => Promise.resolve(),
+    rotateKey: () => Promise.resolve('gm_rotated_demo'),
     deleteKey: () => Promise.resolve(),
     copyKey: () => Promise.resolve(true),
     copyText: () => Promise.resolve(),
     getLogs: () => Promise.resolve(logs),
+    onLogEvent: unsub,
+    exportLogs: () => Promise.resolve(null),
     getEngineLog: () => Promise.resolve({ text: engineLog, path: 'C:\\\\Users\\\\demo\\\\AppData\\\\Roaming\\\\GeminiMux\\\\engines\\\\a1\\\\engine.log', summary: 'Discovered 3 account models via otAQ7b (capacity=2)' }),
     testGateway: () => Promise.resolve({ ok: true, status: 200, ms: 3, models: 8 }),
     sendAlertTest: () => Promise.resolve(true),
@@ -105,6 +115,7 @@ const stub = `
     exportVault: () => Promise.resolve(null),
     importVault: () => Promise.resolve(null),
     openDataDir: () => Promise.resolve(),
+    openExternal: () => Promise.resolve(),
     quitApp: () => Promise.resolve()
   }
 })()

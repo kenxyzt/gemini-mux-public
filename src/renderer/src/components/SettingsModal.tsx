@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
-import { DEFAULT_MODEL, MODELS } from '../../../shared/models'
-import type { AppState, UpdateState } from '../../../shared/types'
+import { DEFAULT_MODEL, MODELS, tierLabel } from '../../../shared/models'
+import type { ApiKeyInfo, AppState, UpdateState } from '../../../shared/types'
 import { errMsg, type ToastKind } from '../lib'
 import { IconCopy, IconTrash } from './icons'
 import { Modal } from './Modal'
@@ -38,7 +38,17 @@ function updText(st: UpdateState): string {
   }
 }
 
+interface EditState {
+  label: string
+  hour: string
+  day: string
+  models: string
+  accounts: string
+  endpoints: string
+}
+
 export function SettingsModal({ state, onClose, toast }: Props) {
+  const models = state.models && state.models.length ? state.models : MODELS
   const [port, setPort] = useState(String(state.settings.gatewayPort))
   const [kLabel, setKLabel] = useState('')
   const [kHour, setKHour] = useState('0')
@@ -52,6 +62,9 @@ export function SettingsModal({ state, onClose, toast }: Props) {
   const [hook, setHook] = useState(state.settings.discordWebhook || '')
   const [testRes, setTestRes] = useState('')
   const [upd, setUpd] = useState<UpdateState>({ status: 'dev' })
+  const [theme, setTheme] = useState<'dark' | 'light'>(() => (localStorage.getItem('gm.theme') === 'light' ? 'light' : 'dark'))
+  const [editing, setEditing] = useState<string | null>(null)
+  const [ed, setEd] = useState<EditState>({ label: '', hour: '0', day: '0', models: '', accounts: '', endpoints: '' })
 
   useEffect(() => {
     void window.geminimux
@@ -60,6 +73,16 @@ export function SettingsModal({ state, onClose, toast }: Props) {
       .catch(() => null)
     return window.geminimux.onUpdateEvent(setUpd)
   }, [])
+
+  const setThemeMode = (v: 'dark' | 'light'): void => {
+    setTheme(v)
+    try {
+      localStorage.setItem('gm.theme', v)
+    } catch {
+      /* ignore */
+    }
+    document.documentElement.dataset.theme = v
+  }
 
   const savePort = async () => {
     const n = Number(port)
@@ -94,7 +117,7 @@ export function SettingsModal({ state, onClose, toast }: Props) {
   const saveHook = async () => {
     try {
       await window.geminimux.updateSettings({ discordWebhook: hook.trim() })
-      toast(hook.trim() ? 'Webhook Discord disimpan' : 'Webhook Discord dikosongin (alerts mati)', 'ok')
+      toast(hook.trim() ? 'Webhook Discord disimpan (terenkripsi)' : 'Webhook Discord dikosongin (alerts mati)', 'ok')
     } catch (e) {
       toast(errMsg(e), 'err')
     }
@@ -114,11 +137,7 @@ export function SettingsModal({ state, onClose, toast }: Props) {
     setTestRes('ngecek…')
     try {
       const r = await window.geminimux.testGateway()
-      setTestRes(
-        r.ok
-          ? `OK · HTTP ${r.status} · ${r.models} model · ${r.ms} ms`
-          : `GAGAL · ${r.error || 'HTTP ' + r.status}`
-      )
+      setTestRes(r.ok ? `OK · HTTP ${r.status} · ${r.models} model · ${r.ms} ms` : `GAGAL · ${r.error || 'HTTP ' + r.status}`)
     } catch (e) {
       setTestRes('GAGAL · ' + errMsg(e))
     }
@@ -141,6 +160,50 @@ export function SettingsModal({ state, onClose, toast }: Props) {
     if (!confirm(`Hapus API key "${label}"?`)) return
     try {
       await window.geminimux.deleteKey(id)
+    } catch (e) {
+      toast(errMsg(e), 'err')
+    }
+  }
+
+  const startEdit = (k: ApiKeyInfo): void => {
+    setEditing(k.id)
+    setEd({
+      label: k.label,
+      hour: String(k.hourlyLimit),
+      day: String(k.dailyLimit),
+      models: (k.scope?.models || []).join(', '),
+      accounts: (k.scope?.accounts || []).join(', '),
+      endpoints: (k.scope?.endpoints || []).join(', ')
+    })
+  }
+
+  const saveEdit = async (id: string): Promise<void> => {
+    try {
+      await window.geminimux.updateKey(id, {
+        label: ed.label,
+        hourlyLimit: Number(ed.hour) || 0,
+        dailyLimit: Number(ed.day) || 0,
+        models: split(ed.models),
+        accounts: split(ed.accounts),
+        endpoints: split(ed.endpoints)
+      })
+      setEditing(null)
+      toast('Key diupdate', 'ok')
+    } catch (e) {
+      toast(errMsg(e), 'err')
+    }
+  }
+
+  const rotate = async (k: ApiKeyInfo): Promise<void> => {
+    if (!confirm(`Rotate key "${k.label}"? Key lama langsung gak berlaku.`)) return
+    try {
+      const nk = await window.geminimux.rotateKey(k.id)
+      if (nk) {
+        setNewKey(nk)
+        toast('Key dirotate — salin yang baru sekarang', 'ok')
+      } else {
+        toast('Gagal rotate key', 'err')
+      }
     } catch (e) {
       toast(errMsg(e), 'err')
     }
@@ -208,7 +271,7 @@ export function SettingsModal({ state, onClose, toast }: Props) {
   }
 
   return (
-    <Modal title="Pengaturan" subtitle="Gateway, API key, model, alert, update, data." onClose={onClose} width={640}>
+    <Modal title="Pengaturan" subtitle="Gateway, API key, model, alert, update, data." onClose={onClose} width={660}>
       <div className="sec-title">Gateway</div>
       <div className="kv">
         <span className="k">Status</span>
@@ -255,10 +318,20 @@ export function SettingsModal({ state, onClose, toast }: Props) {
         <input type="checkbox" checked={state.settings.temporaryChats} onChange={(e) => void toggleTemp(e.target.checked)} />
         <span>Temporary chat (chat API gak masuk riwayat Gemini web; engine di-restart)</span>
       </label>
+      <div className="row" style={{ marginTop: 8, alignItems: 'center' }}>
+        <label className="field" style={{ width: 220, marginTop: 0 }}>
+          <span>Tema tampilan</span>
+          <select value={theme} onChange={(e) => setThemeMode(e.target.value === 'light' ? 'light' : 'dark')}>
+            <option value="dark">Gelap — Workbench</option>
+            <option value="light">Terang — Paper</option>
+          </select>
+        </label>
+      </div>
 
       <div className="sec-title">Notif Discord</div>
       <div className="hint" style={{ marginTop: 0 }}>
-        Webhook buat alert: akun logout, key kena 80% limit / kena limit, engine mati/gagal start, gateway gagal start.
+        Webhook buat alert: akun logout, key kena 80% limit / kena limit, engine mati/gagal start, gateway gagal start. Disimpan terenkripsi
+        (Windows safeStorage) & gak ikut ke-export vault.
       </div>
       <div className="inline-row">
         <input
@@ -298,14 +371,23 @@ export function SettingsModal({ state, onClose, toast }: Props) {
 
       <div className="sec-title">Model default per akun</div>
       <div className="hint" style={{ marginTop: 0 }}>
-        Dipakai kalau request gak nyebut model (Playground/API &quot;auto&quot;).
+        Dipakai kalau request gak nyebut model (Playground/API &quot;auto&quot;). Default aplikasi: <code>{DEFAULT_MODEL}</code>.
       </div>
       {state.accounts.length === 0 && <div className="hint">Belum ada akun.</div>}
       {state.accounts.map((a) => (
         <div className="key-row" key={a.id}>
           <div className="key-main">
-            <div className="key-label">{a.label}</div>
-            <div className="key-meta">{a.email || (a.loggedIn ? 'online' : 'belum login')}</div>
+            <div className="key-label">
+              {a.label}
+              {a.tier && (
+                <span className="tier-pill" title="Tier kemampuan dari roster engine">
+                  {tierLabel(a.tier)}
+                </span>
+              )}
+            </div>
+            <div className="key-meta">
+              {a.email || (a.loggedIn ? 'online' : 'belum login')} · roster {a.modelCount} model
+            </div>
           </div>
           <select
             className="sel-sm"
@@ -314,8 +396,8 @@ export function SettingsModal({ state, onClose, toast }: Props) {
             onChange={(e) => void saveDefaultModel(a.id, e.target.value)}
           >
             <option value="">Auto ({DEFAULT_MODEL})</option>
-            {MODELS.map((m) => (
-              <option key={m.id} value={m.id}>
+            {models.map((m) => (
+              <option key={m.id} value={m.id} title={m.description}>
                 {m.id}
               </option>
             ))}
@@ -336,36 +418,84 @@ export function SettingsModal({ state, onClose, toast }: Props) {
       <div className="sec-title">API key gateway</div>
       {state.apiKeys.length === 0 && <div className="hint">Belum ada API key. Bikin di bawah biar bot/client bisa akses gateway.</div>}
       {state.apiKeys.map((k) => (
-        <div className="key-row" key={k.id}>
-          <div className="key-main">
-            <div className="key-label">{k.label}</div>
-            <div className="key-meta">
-              {k.prefix}… · {k.requests} req · {k.hourlyLimit || '∞'}/jam · {k.dailyLimit || '∞'}/hari
-            </div>
-            {k.scope && (
+        <div key={k.id}>
+          <div className="key-row">
+            <div className="key-main">
+              <div className="key-label">{k.label}</div>
               <div className="key-meta">
-                scope: {k.scope.models.length ? `model=${k.scope.models.join('/')}` : 'semua model'} ·{' '}
-                {k.scope.accounts.length ? `akun=${k.scope.accounts.join('/')}` : 'semua akun'} ·{' '}
-                {k.scope.endpoints.length ? `ep=${k.scope.endpoints.join('/')}` : 'semua endpoint'}
+                {k.prefix}… · {k.requests} req · {k.hourlyLimit || '∞'}/jam · {k.dailyLimit || '∞'}/hari
               </div>
-            )}
+              {k.scope && (
+                <div className="key-meta">
+                  scope: {k.scope.models.length ? `model=${k.scope.models.join('/')}` : 'semua model'} ·{' '}
+                  {k.scope.accounts.length ? `akun=${k.scope.accounts.join('/')}` : 'semua akun'} ·{' '}
+                  {k.scope.endpoints.length ? `ep=${k.scope.endpoints.join('/')}` : 'semua endpoint'}
+                </div>
+              )}
+            </div>
+            <div className="spark" title="Pemakaian 24 jam (kiri lama → kanan sekarang)" aria-label="Pemakaian 24 jam">
+              {k.hours.map((n, i) => (
+                <span
+                  key={i}
+                  className={n ? 'b on' : 'b'}
+                  style={{ height: `${Math.max(8, Math.round((n / Math.max(1, ...k.hours)) * 100))}%` }}
+                  title={`${n} req`}
+                />
+              ))}
+            </div>
+            <button className="btn sm" title="Edit label / limit / scope" onClick={() => (editing === k.id ? setEditing(null) : startEdit(k))}>
+              {editing === k.id ? 'Tutup' : 'Edit'}
+            </button>
+            <button className="btn sm" title="Rotate key (secret baru, key lama mati)" onClick={() => void rotate(k)}>
+              Rotate
+            </button>
+            <button className="btn sm" title="Salin kunci" onClick={() => void copyKey(k.id)}>
+              <IconCopy size={12} />
+            </button>
+            <button className="btn sm" title="Hapus kunci" onClick={() => void delKey(k.id, k.label)}>
+              <IconTrash size={12} />
+            </button>
           </div>
-          <div className="spark" title="Pemakaian 24 jam (kiri lama → kanan sekarang)" aria-label="Pemakaian 24 jam">
-            {k.hours.map((n, i) => (
-              <span
-                key={i}
-                className={n ? 'b on' : 'b'}
-                style={{ height: `${Math.max(8, Math.round((n / Math.max(1, ...k.hours)) * 100))}%` }}
-                title={`${n} req`}
-              />
-            ))}
-          </div>
-          <button className="btn sm" title="Salin kunci" onClick={() => void copyKey(k.id)}>
-            <IconCopy size={12} />
-          </button>
-          <button className="btn sm" title="Hapus kunci" onClick={() => void delKey(k.id, k.label)}>
-            <IconTrash size={12} />
-          </button>
+          {editing === k.id && (
+            <div className="key-edit">
+              <div className="row">
+                <label className="field grow">
+                  <span>Label</span>
+                  <input type="text" value={ed.label} onChange={(e) => setEd({ ...ed, label: e.target.value })} />
+                </label>
+                <label className="field num">
+                  <span>Limit /jam</span>
+                  <input type="number" value={ed.hour} onChange={(e) => setEd({ ...ed, hour: e.target.value })} />
+                </label>
+                <label className="field num">
+                  <span>Limit /hari</span>
+                  <input type="number" value={ed.day} onChange={(e) => setEd({ ...ed, day: e.target.value })} />
+                </label>
+              </div>
+              <div className="row" style={{ marginTop: 6 }}>
+                <label className="field grow">
+                  <span>Scope model (koma · kosong = semua)</span>
+                  <input type="text" value={ed.models} placeholder="gemini-4-neon, gemini-helium" onChange={(e) => setEd({ ...ed, models: e.target.value })} />
+                </label>
+                <label className="field grow">
+                  <span>Scope akun</span>
+                  <input type="text" value={ed.accounts} placeholder="Akun 1" onChange={(e) => setEd({ ...ed, accounts: e.target.value })} />
+                </label>
+                <label className="field grow">
+                  <span>Endpoint (chat,panel,group)</span>
+                  <input type="text" value={ed.endpoints} placeholder="chat" onChange={(e) => setEd({ ...ed, endpoints: e.target.value })} />
+                </label>
+              </div>
+              <div className="btn-row" style={{ marginTop: 8 }}>
+                <button className="btn primary sm" onClick={() => void saveEdit(k.id)}>
+                  Simpan perubahan
+                </button>
+                <button className="btn sm" onClick={() => setEditing(null)}>
+                  Batal
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       ))}
 
@@ -386,7 +516,7 @@ export function SettingsModal({ state, onClose, toast }: Props) {
       <div className="row" style={{ marginTop: 6 }}>
         <label className="field grow">
           <span>Scope model (koma · kosong = semua)</span>
-          <input type="text" value={kModels} placeholder="gemini-helium, gemini-4-argon" onChange={(e) => setKModels(e.target.value)} />
+          <input type="text" value={kModels} placeholder="gemini-4-neon, gemini-helium" onChange={(e) => setKModels(e.target.value)} />
         </label>
         <label className="field grow">
           <span>Scope akun (label · kosong = semua)</span>
@@ -426,7 +556,7 @@ export function SettingsModal({ state, onClose, toast }: Props) {
 
       <div className="sec-title">Vault (backup / pindah PC)</div>
       <div className="hint" style={{ marginTop: 0 }}>
-        File export dienkripsi passphrase (AES-256-GCM): settings + API key + daftar akun. Sesi login/cookie{' '}
+        File export dienkripsi passphrase (AES-256-GCM): settings + API key + daftar akun. Sesi login/cookie dan webhook Discord{' '}
         <b>gak</b> ikut — akun hasil import perlu login ulang di jendelanya.
       </div>
       <div className="row" style={{ marginTop: 8 }}>
@@ -452,6 +582,10 @@ export function SettingsModal({ state, onClose, toast }: Props) {
       <div className="kv">
         <span className="k">Engine</span>
         <span className="v">gemini-web2api (Go, sidecar per akun)</span>
+      </div>
+      <div className="kv">
+        <span className="k">Log aplikasi</span>
+        <span className="v">%APPDATA%\GeminiMux\app.log</span>
       </div>
     </Modal>
   )

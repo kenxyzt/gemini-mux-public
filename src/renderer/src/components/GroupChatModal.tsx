@@ -3,6 +3,7 @@ import { DEFAULT_MODEL, MODELS } from '../../../shared/models'
 import type { AppState, GroupResult, GroupTurn, PanelAnswer } from '../../../shared/types'
 import { errMsg, uid, type ToastKind } from '../lib'
 import { ImagePicker } from './ImagePicker'
+import { Markdown } from '../markdown'
 import { Modal } from './Modal'
 
 interface Props {
@@ -12,6 +13,7 @@ interface Props {
 }
 
 export function GroupChatModal({ state, onClose, toast }: Props): React.JSX.Element {
+  const models = state.models && state.models.length ? state.models : MODELS
   const eligible = state.accounts.filter((a) => a.loggedIn && a.allowApi)
   const [topic, setTopic] = useState('')
   const [images, setImages] = useState<string[]>([])
@@ -83,8 +85,8 @@ export function GroupChatModal({ state, onClose, toast }: Props): React.JSX.Elem
         <label className="field grow">
           <span>Model</span>
           <select value={model} onChange={(e) => setModel(e.target.value)}>
-            {MODELS.map((m) => (
-              <option key={m.id} value={m.id}>
+            {models.map((m) => (
+              <option key={m.id} value={m.id} title={m.description}>
                 {m.label} · {m.tier}
               </option>
             ))}
@@ -156,13 +158,17 @@ export function GroupChatModal({ state, onClose, toast }: Props): React.JSX.Elem
                 </span>
                 <span>{t.ms} ms</span>
               </div>
-              <div className={`answer-text ${t.ok ? '' : 'err'}`}>{t.ok ? t.text || '(kosong)' : t.error || 'gagal'}</div>
+              <div className={`answer-text md-host ${t.ok ? '' : 'err'}`}>
+                {t.ok ? <Markdown text={t.text || '(kosong)'} /> : t.error || 'gagal'}
+              </div>
             </div>
           ))}
           {finalShow && (
             <div className="judge-card">
               <div className="judge-head">KESIMPULAN · {finalShow.label}</div>
-              <div className={`answer-text ${finalShow.ok ? '' : 'err'}`}>{finalShow.ok ? finalShow.text : finalShow.error}</div>
+              <div className={`answer-text md-host ${finalShow.ok ? '' : 'err'}`}>
+                {finalShow.ok ? <Markdown text={finalShow.text} /> : finalShow.error}
+              </div>
             </div>
           )}
         </>

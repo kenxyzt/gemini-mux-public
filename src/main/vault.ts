@@ -14,6 +14,11 @@ export interface StoredAccount {
   lastCheck: number | null
   /** Model default akun ini kalau request gak nyebut model (kosong = DEFAULT_MODEL). */
   defaultModel?: string | null
+  /** Roster id model dari engine (raw, termasuk alias) — buat validasi & fallback. */
+  models?: string[]
+  /** Tier tebakan dari roster (ultra/pro/free). */
+  tier?: 'free' | 'pro' | 'ultra' | null
+  rosterAt?: number | null
 }
 
 export interface StoredKey {
@@ -34,7 +39,14 @@ export interface VaultData {
   version: 1
   accounts: StoredAccount[]
   apiKeys: StoredKey[]
-  settings: { gatewayPort: number; autoStart: boolean; temporaryChats: boolean; discordWebhook: string }
+  settings: {
+    gatewayPort: number
+    autoStart: boolean
+    temporaryChats: boolean
+    /** Plain (legacy) — kosong kalau webhook disimpan terenkripsi di discordWebhookEnc. */
+    discordWebhook: string
+    discordWebhookEnc?: string
+  }
   stats: Record<string, KeyStat>
 }
 
@@ -161,10 +173,79 @@ export class Vault {
     return { secret, rec }
   }
 
+  setWebhook(url: string): void {
+    const v = String(url || '').trim()
+    if (!v) {
+      this.data.settings.discordWebhook = ''
+      delete this.data.settings.discordWebhookEnc
+      return
+    }
+    const enc = encryptSecret(v)
+    if (enc.startsWith('enc:')) {
+      this.data.settings.discordWebhookEnc = enc
+      this.data.settings.discordWebhook = ''
+    } else {
+      // safeStorage gak tersedia (mis. Linux tanpa keyring) -> fallback plain
+      this.data.settings.discordWebhookEnc = ''
+      this.data.settings.discordWebhook = v
+    }
+  }
+
+  /** Webhook Discord efektif (dekripsi discordWebhookEnc kalau ada, fallback plain lama). */
+  getWebhook(): string {
+    const enc = String(this.data.settings.discordWebhookEnc || '')
+    if (enc) {
+      const v = decryptSecret(enc)
+      if (v) return v
+    }
+    return String(this.data.settings.discordWebhook || '')
+  }
+
   removeKey(id: string): void {
     this.data.apiKeys = this.data.apiKeys.filter((k) => k.id !== id)
     delete this.data.stats[id]
     this.save()
+  }
+
+  updateKey(
+    id: string,
+    patch: {
+      label?: string
+      hourlyLimit?: number
+      dailyLimit?: number
+      models?: string[]
+      accounts?: string[]
+      endpoints?: string[]
+    }
+  ): StoredKey | null {
+    const k = this.data.apiKeys.find((x) => x.id === id)
+    if (!k) return null
+    if (patch.label !== undefined) k.label = String(patch.label).trim() || k.label
+    if (patch.hourlyLimit !== undefined) k.hourlyLimit = Math.max(0, Math.floor(Number(patch.hourlyLimit) || 0))
+    if (patch.dailyLimit !== undefined) k.dailyLimit = Math.max(0, Math.floor(Number(patch.dailyLimit) || 0))
+    if (patch.models !== undefined || patch.accounts !== undefined || patch.endpoints !== undefined) {
+      const sc = normalizeScope({
+        models: patch.models ?? k.scope?.models ?? [],
+        accounts: patch.accounts ?? k.scope?.accounts ?? [],
+        endpoints: patch.endpoints ?? k.scope?.endpoints ?? []
+      })
+      if (sc.models.length || sc.accounts.length || sc.endpoints.length) k.scope = sc
+      else delete k.scope
+    }
+    this.save()
+    return k
+  }
+
+  /** Ganti secret key (id/label/limit/scope tetap), balikin secret baru sekali tampil. */
+  rotateKey(id: string): { secret: string; rec: StoredKey } | null {
+    const k = this.data.apiKeys.find((x) => x.id === id)
+    if (!k) return null
+    const secret = newSecretKey()
+    k.prefix = secret.slice(0, 8)
+    k.keyHash = hashKey(secret)
+    k.keyEnc = encryptSecret(secret)
+    this.save()
+    return { secret, rec: k }
   }
 
   findKeyBySecret(secret: string): StoredKey | null {

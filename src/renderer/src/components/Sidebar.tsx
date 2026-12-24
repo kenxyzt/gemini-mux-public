@@ -1,4 +1,5 @@
 import type { AppState } from '../../../shared/types'
+import { tierLabel } from '../../../shared/models'
 import { errMsg, type ToastKind } from '../lib'
 import { IconCopy, IconPlus, IconSpark, IconTrash } from './icons'
 
@@ -76,8 +77,14 @@ export function Sidebar({ state, onSelect, onAdd, toast }: Props) {
           >
             <span className={`dot ${a.loggedIn ? 'ok' : 'off'}`} title={a.loggedIn ? 'Login' : 'Belum login'} />
             <div className="acct-main">
-              <div className="acct-label">{a.label}</div>
-              <div className="acct-mail">{a.email || (a.loggedIn ? 'login' : 'belum login')}</div>
+              <div className="acct-label">
+                {a.label}
+                {a.tier && a.loggedIn && <span className="tier-pill" title={`Tier kemampuan dari roster engine · ${a.modelCount} model`}>{tierLabel(a.tier)}</span>}
+              </div>
+              <div className="acct-mail">
+                {a.email || (a.loggedIn ? 'login' : 'belum login')}
+                {a.loggedIn && a.modelCount > 0 ? ` · ${a.modelCount} model` : ''}
+              </div>
             </div>
             <button
               className={`api-pill ${a.allowApi ? 'on' : 'off'}`}

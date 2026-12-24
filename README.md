@@ -11,9 +11,9 @@
   <img alt="MCP" src="https://img.shields.io/badge/MCP-stdio-ff6a3d?style=flat-square&labelColor=15161a">
 </p>
 
-**GeminiMux** turns your logged-in **Gemini web** accounts into one local **OpenAI-compatible API** —
-pooled across accounts, with streaming, best-of-N panels, multi-account group chats, an MCP server,
-request logs, Discord alerts and auto-update. No Google API key needed.
+**GeminiMux** turns your logged-in **Gemini web** accounts into one local **OpenAI/Anthropic-compatible
+API** — pooled across accounts, with streaming, model fallback, best-of-N panels, multi-account
+group chats, an MCP server, request logs, Discord alerts and auto-update. No Google API key needed.
 
 Each account gets its own isolated browser session (`WebContentsView`) and its own Go sidecar
 ([`gemini-web2api`](https://github.com/ikhsan3adi/gemini-web2api)); cookies sync straight from the
@@ -36,23 +36,45 @@ Electron session, so there's no browser-DB decryption or CDP hack.
   detected automatically; logout detection with a Windows notification + *Log in again* button.
   Round-robin pool with failover, 30 s cooldown on errors, automatic cookie refresh + engine restart
   on upstream 401, and proactive cookie resync when `1PSIDTS` rotates while idle.
-- **OpenAI-compatible gateway** at `http://127.0.0.1:8791/v1` — chat (JSON + SSE streaming),
-  best-of-N **Panel**, multi-account **Group Room**, usage, logs. Works with any OpenAI SDK client.
+- **OpenAI- & Anthropic-compatible gateway** at `http://127.0.0.1:8791/v1` — `/chat/completions`
+  (JSON + SSE), `/messages` (Anthropic Messages API, so Claude Code-style clients work),
+  `/responses` (OpenAI Responses API), best-of-N **Panel**, multi-account **Group Room**, usage,
+  logs, `/metrics`. JSON mode via `response_format` (`json_object` / `json_schema`).
+- **Dynamic model roster** — reads each account's engine `/v1/models` (ids + descriptions, aliases
+  like `gemini-4-hydrogen` → `gemini-helium` filtered out); `GET /v1/models` and every UI picker
+  reflect what the accounts can actually run, and unknown models get an instant 400
+  `model_not_found` instead of a hang.
+- **Model fallback chain** — if the requested model times out (60 s per model) or errors, the
+  gateway retries `gemini-4-neon → gemini-4-carbon → gemini-helium` (filtered by key scope and the
+  account roster); `gemini-auto` escalates Helium → Neon → Carbon. Account cooldowns scale with the
+  failure type (timeout 45 s, 429 60 s, 5xx 20 s). Default model is now **gemini-4-neon**.
+- **Account pinning** — send `X-GeminiMux-Account: <label|id>` to force one account (chat, messages,
+  responses, panel, groupchat); unknown pins get 400 `account_not_found`.
 - **API keys with control** — `gm_…` keys, per-hour / per-day limits (429 + `Retry-After`), and
   **scope**: restrict a key to specific models, accounts and endpoints (`chat`, `panel`, `group`).
+  Edit label/limits/scope and **rotate** keys from Settings (old secret dies instantly).
 - **Per-account default model** — used whenever a request doesn't name a model.
-- **Observability** — **Logs** modal with a 100-entry request inspector (time, endpoint, key, model,
-  account, ms, status) and the `engine.log` tail per account; 24-hour usage sparkline per key.
+- **Observability** — **Logs** modal with a live (pushed) 100-entry request inspector, search
+  filter, stats (requests, success %, avg, p95, per-account & per-model breakdown), JSON/CSV
+  export, and the `engine.log` tail per account; 24-hour usage sparkline per key; `GET /metrics`
+  JSON (uptime, pool, cooldowns, per-endpoint/model/account stats, memory).
+- **Reliability** — engine watchdog with exponential backoff (5 s → 120 s) and recovery logging,
+  error-type cooldowns, rotating `%APPDATA%\GeminiMux\app.log` (1 MB, plus crash handlers).
 - **Discord webhook alerts** — account logout, key at 80 % hourly limit, rate-limit hit, engine
-  died / failed to start, gateway start failure.
-- **MCP server (stdio)** — zero-dependency bridge with `gemini_ask` and `gemini_panel` tools.
+  died / failed to start, gateway start failure. The webhook URL is now stored encrypted
+  (Windows `safeStorage`) and never exported with the vault.
+- **MCP server (stdio)** — zero-dependency bridge with `gemini_ask`, `gemini_panel`,
+  `gemini_groupchat`, `gemini_models` and `gemini_logs` tools.
 - **Vault export/import** — passphrase-encrypted (scrypt + AES-256-GCM) backup of settings, keys and
   the account list. Login sessions/cookies are never exported.
 - **Auto-update** — `electron-updater` checks GitHub Releases; status + one-click install in
   Settings. First install is the NSIS installer, afterwards updates come in-app.
 - **Workbench UI** — dark console aesthetic (warm graphite + signal orange, mono labels, no
-  gradients), quick switcher `Ctrl+K`, Playground with multi-turn chat, Stop buttons for running
-  requests, live tray menu, temporary-chat toggle, `DESIGN.md` with the full token spec.
+  gradients) plus a measured **Paper light theme** (Settings → Tema; all text pairs ≥ 4.5 contrast),
+  quick switcher `Ctrl+K`, **markdown rendering** (code blocks with copy button, lists, links) in
+  Playground/Panel/Group, persistent Playground history + prompt library (saved on-device),
+  account tier & roster count in the sidebar, Stop buttons, live tray menu, temporary-chat toggle.
+  `DESIGN.md` has the full token spec for both themes.
 
 ## Quick start
 
@@ -85,12 +107,17 @@ Base URL `http://127.0.0.1:8791/v1`, auth `Authorization: Bearer gm_…`.
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| `GET` | `/models` | model list (filtered by key scope) |
-| `POST` | `/chat/completions` | chat completion, JSON or SSE (`"stream": true`) |
+| `GET` | `/models` | model list from the live account roster (filtered by key scope) |
+| `POST` | `/chat/completions` | chat completion, JSON or SSE (`"stream": true`), `response_format` JSON mode, model fallback |
+| `POST` | `/messages` | **Anthropic Messages API** (`x-api-key`, non-stream + SSE events) |
+| `POST` | `/responses` | **OpenAI Responses API** (non-stream + SSE events) |
 | `POST` | `/panel` | best-of-N: one prompt → up to 4 accounts + judge |
 | `POST` | `/groupchat` | multi-account discussion (rounds) + summary |
 | `GET` | `/usage` | per-key limits and pool status |
 | `GET` | `/logs` | last 100 gateway requests |
+| `GET` | `/metrics` (no `/v1`) | JSON health/metrics: uptime, pool, cooldowns, stats per endpoint/model/account |
+
+Optional header on any request: `X-GeminiMux-Account: <label|id>` to pin one account.
 
 <details>
 <summary><b>curl examples</b> (chat, panel, group chat)</summary>
@@ -108,11 +135,13 @@ curl http://127.0.0.1:8791/v1/groupchat -H "Authorization: Bearer gm_..." -H "Co
 
 </details>
 
-**Models:** `gemini-4-argon` (default, Pro), `gemini-4-neon`, `gemini-4-carbon` (Ultra),
-`gemini-3.1-pro`, `gemini-helium`, `gemini-flash-lite`, `gemini-3.5-flash-thinking`, `gemini-auto`.
-Free accounts are routed to the best model their tier allows. `gemini-auto` can hang (>100 s) — the
-default is `gemini-4-argon`, and the gateway enforces timeouts (75 s non-stream / 120 s HTTP chat)
-with failover.
+**Models** (ranking by Artificial Analysis Index v5.0.1, Dec 2026): **`gemini-4-neon`** (default,
+AA 61 — best overall & coding agent), `gemini-4-carbon` (AA 59–60 — long-context / deep agentic),
+`gemini-helium` (AA 55 — fast & cheap, formerly Hydrogen), `gemini-4-argon` (AA 50 — first-gen
+frontier), `gemini-3.1-pro`, `gemini-3.5-flash-thinking`, `gemini-flash-lite`, `gemini-auto`.
+`GET /v1/models` lists what your accounts' rosters actually expose (legacy `3.6/3.7/3.8-flash` are
+served by Helium). Per-model timeout is 60 s, then the fallback chain takes over; accounts cool down
+45 s after a timeout, 60 s after a 429, 20 s after a 5xx.
 
 **Key scope example** — create a key limited to one model and chat-only:
 
@@ -129,9 +158,12 @@ with failover.
 
 - `gemini_ask { prompt, system?, model?, images? }` → `/v1/chat/completions` (one account from the pool).
 - `gemini_panel { prompt, system?, accounts?, judge?, model? }` → `/v1/panel` (best-of-N + judge).
+- `gemini_groupchat { topic, accounts?, rounds?, summarize?, model? }` → `/v1/groupchat`.
+- `gemini_models {}` → `/v1/models` (roster + descriptions).
+- `gemini_logs {}` → `/v1/logs` (recent gateway requests).
 
 Env: `GEMINIMUX_KEY` (required), `GEMINIMUX_URL` (default `http://127.0.0.1:8791/v1`),
-`GEMINIMUX_MODEL` (default `gemini-4-argon`). Manual test: `npm run mcp`.
+`GEMINIMUX_MODEL` (default `gemini-4-neon`). Manual test: `npm run mcp`.
 
 ```json
 {
@@ -150,9 +182,10 @@ Env: `GEMINIMUX_KEY` (required), `GEMINIMUX_URL` (default `http://127.0.0.1:8791
 ![Architecture](docs/assets/architecture.svg)
 
 - **Renderer (React)** — Console, Playground, Panel, Group Room, Logs, Settings, `Ctrl+K` switcher.
-- **Gateway** — auth, rate limit, scope checks, failover pool, SSE relay, request inspector.
+- **Gateway** — auth, rate limit, scope checks, account pinning, model validation + fallback chain,
+  cooldowns, OpenAI/Anthropic/Responses adapters, SSE relay, request inspector, `/metrics`.
 - **EngineManager** — one `gemini-web2api` sidecar per account (loopback ports 18081+), health
-  checks, cookie resync while idle, log tailing.
+  checks, roster fetch (`/v1/models`), cookie resync while idle, log tailing, watchdog backoff.
 - **Session · AccountViews** — `persist:gemini-<id>` partition + `WebContentsView` per account;
   login probe via `ses.fetch` with credentials; cookie export to the sidecar.
 - **Vault** — `%APPDATA%\GeminiMux\vault.json` (accounts, encrypted API keys via `safeStorage`,
@@ -177,15 +210,15 @@ Data dir layout: `vault.json`, `engines\<accountId>\{config.json,cookie.json,eng
 - Auto-update works only in the packaged installer build and pulls releases from this public repo
   (install 0.4.0 manually once; later updates arrive in-app).
 - Not there yet: full auto re-login, per-account quotas from the web page, MCP over HTTP/SSE,
-  light theme (dark-only app). See [`docs/ROADMAP.md`](docs/ROADMAP.md).
+  code-signed installer, app PIN lock. See [`docs/ROADMAP.md`](docs/ROADMAP.md).
 
 ## Tests
 
 | Command | What it does |
 | --- | --- |
 | `npm run typecheck` | TypeScript, strict |
-| `npm test` | 13 unit tests (`core`, `vaultfile`, `alerts`) + 7 MCP protocol checks |
-| `npm run test:e2e` | 32 live checks over CDP: cookie import, engine health, chat + SSE, streaming, cancel, MCP, Panel UI, Group Room, rate limit, key scope 403s, Logs, Settings, testGateway, quick switcher. Needs `E2E_COOKIE_JSON` (fresh cookie JSON export) |
+| `npm test` | 20 unit tests (`core`: stats, scope, model chain, roster, Anthropic/Responses conversion, JSON mode, CSV; `vaultfile`; `alerts`) + 9 MCP protocol checks |
+| `npm run test:e2e` | 43 live checks over CDP: cookie import, engine health, chat + SSE, streaming, cancel, MCP, Panel UI, Group Room, rate limit, key scope 403s, dynamic roster + model validation, account pinning, `/v1/messages`, `/v1/responses`, JSON mode, `/metrics`, key update/rotate, Logs (live + stats), Settings, testGateway, quick switcher. Needs `E2E_COOKIE_JSON` (fresh cookie JSON export) |
 | `npm run test:packaged` | smoke test of the packaged `GeminiMux.exe` |
 | `node tests/docs-shots.mjs` | regenerates the README screenshots from the built renderer with demo data |
 

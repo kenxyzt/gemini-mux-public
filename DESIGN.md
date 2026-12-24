@@ -84,3 +84,26 @@ The palette is deliberate: orange + graphite reads as a tool/console, not a blue
 - e2e screenshot review: `tests/e2e-shots/01-empty.png`, `06-panel-result.png`, etc.
 - A11y: `aria-label` on icon buttons; keyboard `:focus-visible`; action buttons have text (not
   icon-only) except ghost reload/close, which carry `title`/`aria-label`.
+
+
+## Paper (light theme) — v0.5.0
+
+Settings → Tema switches `document.documentElement.dataset.theme = 'light'`; every token is
+overridden in `:root[data-theme='light']` (never an automatic invert). Warm paper base, same signal
+orange darkened for AA. Measured WCAG contrast (script-checked):
+
+| Pair | Ratio |
+| --- | --- |
+| text `#1c1b18` on ink `#f4f1ea` | 15.27 |
+| text on panel `#fbf9f2` | 16.35 |
+| muted `#57544a` on ink / panel / panel-2 | 6.72 / 7.19 / 6.48 |
+| faint `#625e52` on panel / panel-2 | 6.15 / 5.54 |
+| accent `#b8430f` on panel / panel-2 / ink | 5.18 / 4.67 / 4.84 |
+| accent-ink `#fff8f2` on accent | 5.19 |
+| green `#1d6b3f` on panel / panel-2 | 6.18 / 5.57 |
+| red `#a8261e` on panel / panel-2 | 6.73 / 6.07 |
+| yellow `#7a5a00` on panel | 6.06 |
+| code text `#2b2822` on code-bg `#f0ece2` | 12.45 |
+
+Hard-coded dark colors were replaced with tokens (`--code-bg`, `--code-text`, `--backdrop`,
+`--shadow`) so both themes share the same component CSS.

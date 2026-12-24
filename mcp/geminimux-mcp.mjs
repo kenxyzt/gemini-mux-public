@@ -1,13 +1,13 @@
 #!/usr/bin/env node
 // GeminiMux MCP bridge (stdio, JSON-RPC per baris, zero dependency).
-// Tool: gemini_ask { prompt, system?, model?, images? } -> gateway OpenAI-compatible GeminiMux.
-// Env: GEMINIMUX_KEY (wajib), GEMINIMUX_URL (default http://127.0.0.1:8791/v1), GEMINIMUX_MODEL (default gemini-4-argon)
+// Tools: gemini_ask, gemini_panel, gemini_groupchat, gemini_models, gemini_logs.
+// Env: GEMINIMUX_KEY (wajib), GEMINIMUX_URL (default http://127.0.0.1:8791/v1), GEMINIMUX_MODEL (default gemini-4-neon)
 import readline from 'node:readline'
 
 const BASE = (process.env.GEMINIMUX_URL || 'http://127.0.0.1:8791/v1').replace(/\/+$/, '')
 const KEY = process.env.GEMINIMUX_KEY || ''
-const MODEL = process.env.GEMINIMUX_MODEL || 'gemini-4-argon'
-const VERSION = '0.3.0'
+const MODEL = process.env.GEMINIMUX_MODEL || 'gemini-4-neon'
+const VERSION = '0.5.0'
 
 const TOOL = {
   name: 'gemini_ask',
@@ -18,7 +18,7 @@ const TOOL = {
     properties: {
       prompt: { type: 'string', description: 'Pertanyaan / instruksi' },
       system: { type: 'string', description: 'System prompt opsional' },
-      model: { type: 'string', description: 'Override model (default gemini-4-argon)' },
+      model: { type: 'string', description: 'Override model (default gemini-4-neon)' },
       images: {
         type: 'array',
         items: { type: 'string' },
@@ -40,10 +40,38 @@ const PANEL_TOOL = {
       system: { type: 'string', description: 'System prompt opsional' },
       accounts: { type: 'array', items: { type: 'string' }, description: 'Label / id akun peserta (opsional)' },
       judge: { type: 'boolean', description: 'Pakai juri (default true)' },
-      model: { type: 'string', description: 'Override model (default gemini-4-argon)' }
+      model: { type: 'string', description: 'Override model (default gemini-4-neon)' }
     },
     required: ['prompt']
   }
+}
+
+const GROUP_TOOL = {
+  name: 'gemini_groupchat',
+  description: 'Ruang grup: beberapa akun ngobrol bergiliran soal satu topik, lalu dirangkum jadi kesimpulan.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      topic: { type: 'string', description: 'Topik diskusi' },
+      accounts: { type: 'array', items: { type: 'string' }, description: 'Label / id akun peserta (opsional, default semua)' },
+      rounds: { type: 'number', description: 'Jumlah ronde 1-4 (default 1)' },
+      summarize: { type: 'boolean', description: 'Rangkum di akhir (default true)' },
+      model: { type: 'string', description: 'Override model (default gemini-4-neon)' }
+    },
+    required: ['topic']
+  }
+}
+
+const MODELS_TOOL = {
+  name: 'gemini_models',
+  description: 'Daftar model GeminiMux yang tersedia di roster akun (id + deskripsi).',
+  inputSchema: { type: 'object', properties: {} }
+}
+
+const LOGS_TOOL = {
+  name: 'gemini_logs',
+  description: 'Lihat request terakhir yang lewat gateway (endpoint, key, model, akun, ms, status).',
+  inputSchema: { type: 'object', properties: {} }
 }
 
 async function ask(args) {
@@ -91,6 +119,46 @@ async function panelAsk(args) {
   return parts.join('\n\n') || '(kosong)'
 }
 
+async function groupAsk(args) {
+  if (!KEY) throw new Error('GEMINIMUX_KEY belum di-set')
+  const body = { topic: String(args.topic ?? ''), rounds: Number(args.rounds) || 1, summarize: args.summarize !== false, model: args.model || MODEL }
+  if (Array.isArray(args.accounts) && args.accounts.length) body.accounts = args.accounts
+  const res = await fetch(BASE + '/groupchat', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: 'Bearer ' + KEY },
+    body: JSON.stringify(body)
+  })
+  const text = await res.text()
+  if (!res.ok) throw new Error('GeminiMux ' + res.status + ': ' + text.slice(0, 300))
+  const data = JSON.parse(text)
+  const parts = (data.turns || []).map((t) => `## Ronde ${t.round} — ${t.label}${t.ok ? '' : ' (gagal)'}\n${t.ok ? t.text : t.error || 'error'}`)
+  if (data.final) parts.push(`## Kesimpulan (${data.final.label})\n${data.final.ok ? data.final.text : data.final.error || 'error'}`)
+  return parts.join('\n\n') || '(kosong)'
+}
+
+async function listModels() {
+  if (!KEY) throw new Error('GEMINIMUX_KEY belum di-set')
+  const res = await fetch(BASE + '/models', { headers: { authorization: 'Bearer ' + KEY } })
+  const text = await res.text()
+  if (!res.ok) throw new Error('GeminiMux ' + res.status + ': ' + text.slice(0, 300))
+  const data = JSON.parse(text)
+  return (data.data || []).map((m) => `- ${m.id} — ${m.description || ''}`).join('\n') || '(kosong)'
+}
+
+async function recentLogs() {
+  if (!KEY) throw new Error('GEMINIMUX_KEY belum di-set')
+  const res = await fetch(BASE + '/logs', { headers: { authorization: 'Bearer ' + KEY } })
+  const text = await res.text()
+  if (!res.ok) throw new Error('GeminiMux ' + res.status + ': ' + text.slice(0, 300))
+  const data = JSON.parse(text)
+  const rows = data.requests || []
+  if (!rows.length) return '(belum ada request)'
+  return rows
+    .slice(0, 20)
+    .map((r) => `${new Date(r.ts).toISOString().slice(11, 19)} ${r.endpoint} ${r.model} ${r.account || '-'} ${r.status} ${r.ms}ms${r.error ? ' · ' + r.error : ''}`)
+    .join('\n')
+}
+
 function send(obj) {
   process.stdout.write(JSON.stringify(obj) + '\n')
 }
@@ -122,17 +190,24 @@ rl.on('line', async (line) => {
     } else if (method === 'notifications/initialized' || method === 'initialized') {
       /* notification: gak ada balasan */
     } else if (method === 'tools/list') {
-      reply(id, { tools: [TOOL, PANEL_TOOL] })
+      reply(id, { tools: [TOOL, PANEL_TOOL, GROUP_TOOL, MODELS_TOOL, LOGS_TOOL] })
     } else if (method === 'ping') {
       reply(id, {})
     } else if (method === 'tools/call') {
       const name = params?.name
-      if (name !== 'gemini_ask' && name !== 'gemini_panel') {
+      const runners = {
+        gemini_ask: ask,
+        gemini_panel: panelAsk,
+        gemini_groupchat: groupAsk,
+        gemini_models: listModels,
+        gemini_logs: recentLogs
+      }
+      if (!runners[name]) {
         replyError(id, -32602, 'tool gak dikenal: ' + name)
         return
       }
       try {
-        const text = name === 'gemini_ask' ? await ask(params.arguments || {}) : await panelAsk(params.arguments || {})
+        const text = await runners[name](params.arguments || {})
         reply(id, { content: [{ type: 'text', text }] })
       } catch (e) {
         reply(id, { content: [{ type: 'text', text: 'Error: ' + String(e?.message || e) }], isError: true })

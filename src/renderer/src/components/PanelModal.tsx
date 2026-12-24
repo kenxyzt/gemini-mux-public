@@ -3,6 +3,7 @@ import { DEFAULT_MODEL, MODELS } from '../../../shared/models'
 import type { AppState, PanelAnswer, PanelResult } from '../../../shared/types'
 import { errMsg, uid, type ToastKind } from '../lib'
 import { ImagePicker } from './ImagePicker'
+import { Markdown } from '../markdown'
 import { Modal } from './Modal'
 
 interface Props {
@@ -12,6 +13,7 @@ interface Props {
 }
 
 export function PanelModal({ state, onClose, toast }: Props): React.JSX.Element {
+  const models = state.models && state.models.length ? state.models : MODELS
   const eligible = state.accounts.filter((a) => a.loggedIn && a.allowApi)
   const [prompt, setPrompt] = useState('')
   const [images, setImages] = useState<string[]>([])
@@ -86,8 +88,8 @@ export function PanelModal({ state, onClose, toast }: Props): React.JSX.Element 
         <label className="field grow">
           <span>Model</span>
           <select value={model} onChange={(e) => setModel(e.target.value)}>
-            {MODELS.map((m) => (
-              <option key={m.id} value={m.id}>
+            {models.map((m) => (
+              <option key={m.id} value={m.id} title={m.description}>
                 {m.label} · {m.tier}
               </option>
             ))}
@@ -148,7 +150,9 @@ export function PanelModal({ state, onClose, toast }: Props): React.JSX.Element 
                   <span>{a.label}</span>
                   <span>{a.ms} ms</span>
                 </div>
-                <div className={`answer-text ${a.ok ? '' : 'err'}`}>{a.ok ? a.text || '(kosong)' : a.error || 'gagal'}</div>
+                <div className={`answer-text md-host ${a.ok ? '' : 'err'}`}>
+                  {a.ok ? <Markdown text={a.text || '(kosong)'} /> : a.error || 'gagal'}
+                </div>
               </div>
             ))}
           </div>
@@ -158,8 +162,8 @@ export function PanelModal({ state, onClose, toast }: Props): React.JSX.Element 
                 JURI · {judgeShow.label}
                 {judgeShow.ok ? '' : ' (gagal)'}
               </div>
-              <div className={`answer-text ${judgeShow.ok ? '' : 'err'}`}>
-                {judgeShow.ok ? judgeShow.text : judgeShow.error}
+              <div className={`answer-text md-host ${judgeShow.ok ? '' : 'err'}`}>
+                {judgeShow.ok ? <Markdown text={judgeShow.text} /> : judgeShow.error}
               </div>
             </div>
           )}

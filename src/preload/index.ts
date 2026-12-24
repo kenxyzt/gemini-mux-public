@@ -51,11 +51,21 @@ const api: GeminiMuxApi = {
   },
 
   createKey: (input) => ipcRenderer.invoke('keys:create', input),
+  updateKey: (id, patch) => ipcRenderer.invoke('keys:update', id, patch),
+  rotateKey: (id) => ipcRenderer.invoke('keys:rotate', id),
   deleteKey: (id) => ipcRenderer.invoke('keys:delete', id),
   copyKey: (id) => ipcRenderer.invoke('keys:copy', id),
   copyText: (text) => ipcRenderer.invoke('app:copyText', text),
 
   getLogs: () => ipcRenderer.invoke('logs:requests'),
+  onLogEvent: (cb) => {
+    const listener = (_e: IpcRendererEvent, entry: Parameters<typeof cb>[0]): void => cb(entry)
+    ipcRenderer.on('logs:event', listener)
+    return () => {
+      ipcRenderer.removeListener('logs:event', listener)
+    }
+  },
+  exportLogs: (format) => ipcRenderer.invoke('logs:export', format),
   getEngineLog: (id) => ipcRenderer.invoke('logs:engine', id),
   testGateway: (keyId) => ipcRenderer.invoke('gateway:test', keyId),
   sendAlertTest: () => ipcRenderer.invoke('alerts:test'),
@@ -81,6 +91,7 @@ const api: GeminiMuxApi = {
   exportVault: (passphrase) => ipcRenderer.invoke('vault:export', passphrase),
   importVault: (passphrase) => ipcRenderer.invoke('vault:import', passphrase),
   openDataDir: () => ipcRenderer.invoke('app:openDataDir'),
+  openExternal: (url) => ipcRenderer.invoke('app:openExternal', url),
   quitApp: () => ipcRenderer.invoke('app:quit')
 }
 

@@ -8,15 +8,17 @@ import type {
   GroupInput,
   ImportAccountInput,
   KeyInput,
+  KeyPatch,
   PanelInput,
   PlaygroundInput,
   SettingsPatch,
   UpdateAccountInput,
   ViewRect
 } from '../shared/api'
-import type { AccountInfo, ApiKeyInfo, AppState, UpdateState } from '../shared/types'
+import { MODELS } from '../shared/models'
+import type { AccountInfo, ApiKeyInfo, AppState, ModelOption, UpdateState } from '../shared/types'
 import { Alerter } from './alerts'
-import { hourlySeries, normalizeScope, normalizeStat } from './core'
+import { accountTierFromRoster, hourlySeries, logsToCsv, normalizeScope, normalizeStat } from './core'
 import { EngineManager } from './engine'
 import { Gateway } from './gateway'
 import { accountPartition, importCookiesFromJson, probeLogin, sessionFor } from './session'
@@ -47,6 +49,25 @@ let quitting = false
 const runAborts = new Map<string, AbortController>()
 let alerter: Alerter
 let updateState: UpdateState = { status: 'dev' }
+/** Backoff restart engine per akun (watchdog): fails + waktu boleh coba lagi. */
+const engineBackoff = new Map<string, { fails: number; nextAt: number }>()
+
+/** Log aplikasi (rotasi 1 MB → app.log.1) buat diagnosa crash/watchdog. */
+function appLog(line: string): void {
+  try {
+    const dir = dataDir()
+    fs.mkdirSync(dir, { recursive: true })
+    const file = path.join(dir, 'app.log')
+    try {
+      if (fs.statSync(file).size > 1024 * 1024) fs.renameSync(file, file + '.1')
+    } catch {
+      /* belum ada */
+    }
+    fs.appendFileSync(file, `${new Date().toISOString()} ${line}\n`)
+  } catch {
+    /* ignore */
+  }
+}
 
 function accountInfo(a: StoredAccount): AccountInfo {
   const e = engines.info(a.id)
@@ -59,6 +80,8 @@ function accountInfo(a: StoredAccount): AccountInfo {
     createdAt: a.createdAt,
     lastCheck: a.lastCheck,
     defaultModel: a.defaultModel || null,
+    tier: a.tier || null,
+    modelCount: Array.isArray(a.models) ? a.models.length : 0,
     engine: { running: e.running, port: e.port, healthy: e.healthy }
   }
 }
@@ -81,6 +104,15 @@ function buildState(): AppState {
       scope: k.scope ? normalizeScope(k.scope) : undefined
     }
   })
+  const unionIds = new Set<string>()
+  for (const a of vault.data.accounts) for (const m of a.models || []) unionIds.add(m)
+  const models: ModelOption[] = MODELS.filter((m) => !unionIds.size || unionIds.has(m.id)).map((m) => ({
+    id: m.id,
+    label: m.label,
+    description: m.description,
+    tier: m.tier,
+    accounts: vault.data.accounts.filter((a) => (a.models || []).includes(m.id)).map((a) => a.label)
+  }))
   return {
     accounts: vault.data.accounts.map(accountInfo),
     activeAccountId,
@@ -90,10 +122,11 @@ function buildState(): AppState {
       gatewayPort: vault.data.settings.gatewayPort,
       autoStart: vault.data.settings.autoStart,
       temporaryChats: vault.data.settings.temporaryChats === true,
-      discordWebhook: vault.data.settings.discordWebhook || ''
+      discordWebhook: vault.getWebhook()
     },
     dataDir: dataDir(),
-    version: app.getVersion()
+    version: app.getVersion(),
+    models
   }
 }
 
@@ -467,6 +500,15 @@ function registerIpc(): void {
     pushState()
     return { id: rec.id, key: secret }
   })
+  ipcMain.handle('keys:update', (_e, id: string, patch: KeyPatch) => {
+    vault.updateKey(String(id || ''), patch || {})
+    pushState()
+  })
+  ipcMain.handle('keys:rotate', (_e, id: string) => {
+    const r = vault.rotateKey(String(id || ''))
+    pushState()
+    return r?.secret || null
+  })
   ipcMain.handle('keys:delete', (_e, id: string) => {
     vault.removeKey(id)
     pushState()
@@ -486,8 +528,25 @@ function registerIpc(): void {
   ipcMain.handle('app:openDataDir', async () => {
     await shell.openPath(dataDir())
   })
+  ipcMain.handle('app:openExternal', async (_e, url: string) => {
+    const u = String(url || '')
+    if (/^https?:\/\//i.test(u)) await shell.openExternal(u)
+  })
   ipcMain.handle('logs:requests', () => gateway.logs())
   ipcMain.handle('logs:engine', (_e, id: string) => engines.readLog(String(id || '')))
+  ipcMain.handle('logs:export', async (_e, format: 'json' | 'csv') => {
+    if (!win) return null
+    const csv = format === 'csv'
+    const r = await dialog.showSaveDialog(win, {
+      title: 'Export request logs',
+      defaultPath: `geminimux-logs-${new Date().toISOString().slice(0, 10)}.${csv ? 'csv' : 'json'}`,
+      filters: [{ name: csv ? 'CSV' : 'JSON', extensions: [csv ? 'csv' : 'json'] }]
+    })
+    if (r.canceled || !r.filePath) return null
+    const logs = gateway.logs()
+    await fs.promises.writeFile(r.filePath, csv ? logsToCsv(logs) : JSON.stringify(logs, null, 2), 'utf8')
+    return r.filePath
+  })
   ipcMain.handle('gateway:test', async (_e, keyId?: string) => {
     const key = keyId ? vault.data.apiKeys.find((k) => k.id === keyId) : vault.data.apiKeys[0]
     if (!key) return { ok: false, status: 0, ms: 0, models: 0, error: 'Belum ada API key' }
@@ -578,7 +637,7 @@ function registerIpc(): void {
       }
     }
     if (patch && typeof patch.discordWebhook === 'string') {
-      vault.data.settings.discordWebhook = patch.discordWebhook.trim()
+      vault.setWebhook(patch.discordWebhook.trim())
     }
     vault.save()
     if (needRestart) await gateway.restart()
@@ -620,8 +679,37 @@ async function tick(): Promise<void> {
     }
   }
   for (const a of vault.data.accounts) {
-    if (a.loggedIn && a.allowApi) void engines.ensureStarted(a.id).then(() => pushState())
-    else engines.stop(a.id)
+    if (a.loggedIn && a.allowApi) {
+      const info = engines.info(a.id)
+      if (info.healthy) {
+        if (engineBackoff.has(a.id)) appLog(`watchdog: engine ${a.label} sehat lagi`)
+        engineBackoff.delete(a.id)
+        continue
+      }
+      const st = engineBackoff.get(a.id) || { fails: 0, nextAt: 0 }
+      if (Date.now() < st.nextAt) continue
+      const prevFails = st.fails
+      void engines
+        .ensureStarted(a.id)
+        .then(() => {
+          const cur = engines.info(a.id)
+          if (cur.healthy) {
+            if (prevFails > 0) appLog(`watchdog: engine ${a.label} pulih setelah ${prevFails} percobaan`)
+            engineBackoff.delete(a.id)
+          } else {
+            const fails = prevFails + 1
+            const waitMs = Math.min(120000, 5000 * Math.pow(2, fails - 1))
+            engineBackoff.set(a.id, { fails, nextAt: Date.now() + waitMs })
+            if (fails === 1 || fails % 10 === 0) {
+              appLog(`watchdog: engine ${a.label} gagal start (percobaan ${fails}), retry ${Math.round(waitMs / 1000)}s`)
+            }
+          }
+          pushState()
+        })
+    } else {
+      engineBackoff.delete(a.id)
+      engines.stop(a.id)
+    }
   }
 }
 
@@ -638,15 +726,35 @@ if (!gotLock) {
     createWindow()
     views = new AccountViews(win as BrowserWindow)
     gateway = new Gateway(vault, engines, () => pushState())
-    alerter = new Alerter(() => vault.data.settings.discordWebhook || '')
-    gateway.setAlerter((kind, text) => void alerter.send(kind, text))
-    engines.setAlerter((kind, text) => void alerter.send(kind, text))
+    alerter = new Alerter(() => vault.getWebhook())
+    gateway.setAlerter((kind, text) => {
+      appLog(`[alert ${kind}] ${text}`)
+      void alerter.send(kind, text)
+    })
+    engines.setAlerter((kind, text) => {
+      appLog(`[alert ${kind}] ${text}`)
+      void alerter.send(kind, text)
+    })
     engines.setIdleCheck(() => gateway.isIdle())
+    engines.setOnRoster((id, roster) => {
+      const a = vault.findAccount(id)
+      if (!a) return
+      const ids = [...new Set(roster.map((r) => r.id))]
+      a.models = ids
+      a.tier = accountTierFromRoster(ids)
+      a.rosterAt = Date.now()
+      vault.save()
+      pushState()
+    })
+    gateway.setLogListener((e) => {
+      if (win && !win.isDestroyed()) win.webContents.send('logs:event', e)
+    })
     registerIpc()
     createTray()
     Menu.setApplicationMenu(null)
     setupUpdater()
     const gwOk = await gateway.start()
+    appLog(`gateway ${gwOk ? 'aktif di ' + gateway.snapshot().baseUrl : 'GAGAL start: ' + (gateway.snapshot().error || 'unknown')}`)
     if (!gwOk) {
       void alerter.send('gateway:start', `⚠️ GeminiMux: gateway gagal start (${gateway.snapshot().error || 'unknown'}).`)
     }
@@ -670,4 +778,7 @@ if (!gotLock) {
   app.on('activate', () => {
     if (win) showWindow()
   })
+
+  process.on('uncaughtException', (e) => appLog('uncaughtException: ' + String((e as any)?.stack || e)))
+  process.on('unhandledRejection', (e: any) => appLog('unhandledRejection: ' + String(e?.stack || e)))
 }

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import type { AppState, EngineLogInfo, RequestLogEntry } from '../../../shared/types'
 import type { ToastKind } from '../lib'
 import { IconReload } from './icons'
@@ -16,12 +16,38 @@ function hhmmss(ts: number): string {
   return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
 }
 
-/** Request inspector (ring buffer gateway) + tail engine.log per akun. */
-export function LogsModal({ state, onClose }: Props): React.JSX.Element {
+interface Bucket {
+  key: string
+  count: number
+  err: number
+  avgMs: number
+}
+
+function aggregate(logs: RequestLogEntry[], field: 'account' | 'model'): Bucket[] {
+  const map = new Map<string, { count: number; err: number; total: number }>()
+  for (const l of logs) {
+    const k = String(l[field] || '').trim()
+    if (!k) continue
+    const b = map.get(k) || { count: 0, err: 0, total: 0 }
+    b.count++
+    b.total += l.ms
+    if (!l.ok) b.err++
+    map.set(k, b)
+  }
+  return [...map.entries()]
+    .map(([key, b]) => ({ key, count: b.count, err: b.err, avgMs: Math.round(b.total / b.count) }))
+    .sort((a, b) => b.count - a.count)
+    .slice(0, 5)
+}
+
+/** Request inspector (ring buffer gateway, live) + stats + tail engine.log per akun. */
+export function LogsModal({ state, onClose, toast }: Props): React.JSX.Element {
   const [logs, setLogs] = useState<RequestLogEntry[]>([])
   const [accId, setAccId] = useState(state.accounts[0]?.id || '')
   const [eng, setEng] = useState<EngineLogInfo | null>(null)
   const [loading, setLoading] = useState(false)
+  const [q, setQ] = useState('')
+  const [live, setLive] = useState(true)
 
   const load = async (): Promise<void> => {
     setLoading(true)
@@ -41,29 +67,137 @@ export function LogsModal({ state, onClose }: Props): React.JSX.Element {
   }, [])
 
   useEffect(() => {
-    if (accId) void window.geminimux.getEngineLog(accId).then(setEng).catch(() => null)
+    if (!live) return
+    return window.geminimux.onLogEvent((e) => {
+      setLogs((cur) => [e, ...cur.filter((x) => x.id !== e.id)].slice(0, 100))
+    })
+  }, [live])
+
+  useEffect(() => {
+    if (!accId) return
+    void window.geminimux
+      .getEngineLog(accId)
+      .then(setEng)
+      .catch(() => null)
   }, [accId])
 
   const reloadEng = (): void => {
-    if (accId) void window.geminimux.getEngineLog(accId).then(setEng).catch(() => null)
+    if (accId) {
+      void window.geminimux
+        .getEngineLog(accId)
+        .then(setEng)
+        .catch(() => null)
+    }
+  }
+
+  const filtered = useMemo(() => {
+    const s = q.trim().toLowerCase()
+    if (!s) return logs
+    return logs.filter((l) =>
+      [l.endpoint, l.key, l.model, l.account, String(l.status), l.error || ''].some((v) =>
+        String(v).toLowerCase().includes(s)
+      )
+    )
+  }, [logs, q])
+
+  const stats = useMemo(() => {
+    const total = logs.length
+    const ok = logs.filter((l) => l.ok).length
+    const ms = logs.map((l) => l.ms).sort((a, b) => a - b)
+    const avg = total ? Math.round(ms.reduce((a, b) => a + b, 0) / total) : 0
+    const p95 = total ? ms[Math.min(total - 1, Math.floor(total * 0.95))] : 0
+    return { total, ok, okPct: total ? Math.round((ok / total) * 100) : 0, avg, p95 }
+  }, [logs])
+
+  const byAcct = useMemo(() => aggregate(logs, 'account'), [logs])
+  const byModel = useMemo(() => aggregate(logs, 'model'), [logs])
+
+  const exportLogs = async (fmt: 'json' | 'csv'): Promise<void> => {
+    try {
+      const p = await window.geminimux.exportLogs(fmt)
+      if (p) toast('Logs diexport: ' + p, 'ok')
+    } catch (e: any) {
+      toast(String(e?.message || e), 'err')
+    }
   }
 
   return (
-    <Modal title="Logs" subtitle="Request terakhir lewat gateway + tail engine.log per akun." onClose={onClose} width={800}>
-      <div className="sec-title">
-        Request inspector <span className="dim">(maks 100 · terbaru di atas)</span>
+    <Modal title="Logs" subtitle="Request terakhir (live) + statistik + ekor engine.log per akun." onClose={onClose} width={820}>
+      <div className="log-stats">
+        <div className="lstat">
+          <span>Request</span>
+          <b>{stats.total}</b>
+        </div>
+        <div className="lstat">
+          <span>Sukses</span>
+          <b>{stats.okPct}%</b>
+        </div>
+        <div className="lstat">
+          <span>Rata-rata</span>
+          <b>{stats.avg} ms</b>
+        </div>
+        <div className="lstat">
+          <span>p95</span>
+          <b>{stats.p95} ms</b>
+        </div>
       </div>
-      <div className="btn-row" style={{ marginTop: 0 }}>
+
+      <div className="filter-row">
+        <input
+          type="text"
+          value={q}
+          placeholder="Filter: endpoint / key / model / akun / status…"
+          aria-label="Filter log"
+          onChange={(e) => setQ(e.target.value)}
+        />
+        <label className="check-row" style={{ padding: '0 4px', whiteSpace: 'nowrap' }}>
+          <input type="checkbox" checked={live} onChange={(e) => setLive(e.target.checked)} />
+          <span>Live</span>
+        </label>
         <button className="btn sm" onClick={() => void load()} disabled={loading}>
           <IconReload size={12} /> Refresh
         </button>
-        <span className="hint" style={{ marginTop: 0 }}>
-          {logs.length} entri
-        </span>
+        <button className="btn sm" onClick={() => void exportLogs('json')} title="Export 100 log terakhir ke JSON">
+          JSON
+        </button>
+        <button className="btn sm" onClick={() => void exportLogs('csv')} title="Export 100 log terakhir ke CSV">
+          CSV
+        </button>
       </div>
 
-      {logs.length === 0 && <div className="hint">Belum ada request lewat gateway (chat / panel / group).</div>}
-      {logs.length > 0 && (
+      {(byAcct.length > 0 || byModel.length > 0) && (
+        <div className="log-breakdown">
+          <div>
+            <div className="sec-title">Per akun</div>
+            {byAcct.map((b) => (
+              <div className="lb-row" key={b.key}>
+                <span className="ell">{b.key}</span>
+                <span className="lb-n">{b.count}×</span>
+                <span className="lb-n">{b.avgMs} ms</span>
+                {b.err > 0 && <span className="lb-err">{b.err} err</span>}
+              </div>
+            ))}
+            {byAcct.length === 0 && <div className="hint">—</div>}
+          </div>
+          <div>
+            <div className="sec-title">Per model</div>
+            {byModel.map((b) => (
+              <div className="lb-row" key={b.key}>
+                <span className="ell mono-sm">{b.key}</span>
+                <span className="lb-n">{b.count}×</span>
+                <span className="lb-n">{b.avgMs} ms</span>
+                {b.err > 0 && <span className="lb-err">{b.err} err</span>}
+              </div>
+            ))}
+            {byModel.length === 0 && <div className="hint">—</div>}
+          </div>
+        </div>
+      )}
+
+      {filtered.length === 0 && (
+        <div className="hint">{logs.length === 0 ? 'Belum ada request lewat gateway (chat / panel / group).' : 'Gak ada log yang cocok filter.'}</div>
+      )}
+      {filtered.length > 0 && (
         <div className="log-table" role="table" aria-label="Request terakhir">
           <div className="log-row log-head" role="row">
             <span>Jam</span>
@@ -74,10 +208,10 @@ export function LogsModal({ state, onClose }: Props): React.JSX.Element {
             <span>MS</span>
             <span>Status</span>
           </div>
-          {logs.map((l) => (
+          {filtered.map((l) => (
             <div className="log-row" role="row" key={l.id} title={l.error || `${l.keyPrefix}…`}>
               <span className="mono">{hhmmss(l.ts)}</span>
-              <span className="mono">
+              <span className="mono ell">
                 {l.endpoint.replace('/v1/', '')}
                 {l.stream ? ' ⚡' : ''}
               </span>

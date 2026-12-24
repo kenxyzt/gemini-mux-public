@@ -71,6 +71,16 @@ export interface KeyInput {
   endpoints?: string[]
 }
 
+/** Patch buat key yang sudah ada (scope array kosong = hapus scope). */
+export interface KeyPatch {
+  label?: string
+  hourlyLimit?: number
+  dailyLimit?: number
+  models?: string[]
+  accounts?: string[]
+  endpoints?: string[]
+}
+
 export interface SettingsPatch {
   gatewayPort?: number
   autoStart?: boolean
@@ -115,6 +125,8 @@ export interface GeminiMuxApi {
   onGroupEvent(cb: (ev: GroupEvent) => void): () => void
 
   createKey(input: KeyInput): Promise<CreatedKey>
+  updateKey(id: string, patch: KeyPatch): Promise<void>
+  rotateKey(id: string): Promise<string | null>
   deleteKey(id: string): Promise<void>
   copyKey(id: string): Promise<boolean>
   copyText(text: string): Promise<void>
@@ -124,6 +136,8 @@ export interface GeminiMuxApi {
   importVault(passphrase: string): Promise<ImportVaultResult | null>
 
   getLogs(): Promise<RequestLogEntry[]>
+  onLogEvent(cb: (entry: RequestLogEntry) => void): () => void
+  exportLogs(format: 'json' | 'csv'): Promise<string | null>
   getEngineLog(id: string): Promise<EngineLogInfo>
   testGateway(keyId?: string): Promise<GatewayTestResult>
   sendAlertTest(): Promise<boolean>
@@ -135,6 +149,7 @@ export interface GeminiMuxApi {
   onOpenModal(cb: (m: string) => void): () => void
 
   openDataDir(): Promise<void>
+  openExternal(url: string): Promise<void>
   quitApp(): Promise<void>
 }
 

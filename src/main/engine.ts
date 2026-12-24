@@ -2,7 +2,7 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { app } from 'electron'
-import { missingCookies } from './core'
+import { missingCookies, type RosterEntry } from './core'
 import { accountPartition, exportEngineCookies, sessionFor } from './session'
 import { dataDir, type Vault } from './vault'
 
@@ -62,8 +62,35 @@ export class EngineManager {
   private lastRefresh = new Map<string, number>()
   private idleCheck: () => boolean = () => true
   private alertFn: (kind: string, text: string) => void = () => {}
+  private onRoster: (id: string, roster: RosterEntry[]) => void = () => {}
+  private rosters = new Map<string, RosterEntry[]>()
 
   constructor(private vault: Vault) {}
+
+  setOnRoster(fn: (id: string, roster: RosterEntry[]) => void): void {
+    this.onRoster = fn
+  }
+
+  /** Roster terakhir yang kebaca dari engine (id + deskripsi). */
+  roster(id: string): RosterEntry[] {
+    return this.rosters.get(id) || []
+  }
+
+  private async fetchRoster(id: string, port: number): Promise<void> {
+    try {
+      const r = await fetch(`http://127.0.0.1:${port}/v1/models`, { signal: AbortSignal.timeout(4000) })
+      if (!r.ok) return
+      const j: any = await r.json()
+      const list: RosterEntry[] = Array.isArray(j?.data)
+        ? j.data.map((m: any) => ({ id: String(m?.id || ''), description: String(m?.description || '') })).filter((x: RosterEntry) => x.id)
+        : []
+      if (!list.length) return
+      this.rosters.set(id, list)
+      this.onRoster(id, list)
+    } catch {
+      /* roster opsional */
+    }
+  }
 
   setIdleCheck(fn: () => boolean): void {
     this.idleCheck = fn
@@ -231,6 +258,7 @@ export class EngineManager {
     if (ok) {
       this.lastRefresh.set(id, Date.now())
       this.dirty.delete(id)
+      void this.fetchRoster(id, rec.port)
     }
     this.onChange()
     return this.info(id)

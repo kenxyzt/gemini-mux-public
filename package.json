@@ -1,8 +1,8 @@
 {
   "name": "geminimux",
   "productName": "GeminiMux",
-  "version": "0.4.0",
-  "description": "Local app for multiple Gemini web accounts — isolated browser session per account, account pool, OpenAI-compatible API gateway (Playground + Panel + Group Room), tray, installer.",
+  "version": "0.5.0",
+  "description": "Desktop app that turns multiple Gemini web accounts into one OpenAI/Anthropic-compatible local API gateway — pooling, streaming, model fallback, best-of-N panel, group chat, MCP server, logs, Discord alerts, auto-update.",
   "main": "./out/main/index.js",
   "private": true,
   "license": "MIT",

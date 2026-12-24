@@ -7,7 +7,20 @@ export interface AccountInfo {
   createdAt: number
   lastCheck: number | null
   defaultModel: string | null
+  /** Tier hasil baca roster engine: ultra (bisa carbon) / pro (neon/argon) / free. */
+  tier: 'free' | 'pro' | 'ultra' | null
+  /** Jumlah model di roster engine akun ini. */
+  modelCount: number
   engine: { running: boolean; port: number | null; healthy: boolean }
+}
+
+/** Opsi model buat picker UI: model katalog yang tersedia di minimal satu akun. */
+export interface ModelOption {
+  id: string
+  label: string
+  description: string
+  tier: string
+  accounts: string[]
 }
 
 export interface ApiKeyInfo {
@@ -84,6 +97,8 @@ export interface AppState {
   settings: Settings
   dataDir: string
   version: string
+  /** Model yang tersedia di roster akun-akun (buat picker). */
+  models: ModelOption[]
 }
 
 export interface PlayResult {
@@ -102,6 +117,8 @@ export interface PanelAnswer {
   text: string
   ms: number
   error?: string
+  /** Model yang akhirnya jawab (setelah fallback). */
+  model?: string
 }
 
 export interface PanelResult {

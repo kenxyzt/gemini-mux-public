@@ -3,6 +3,37 @@
 All notable changes to GeminiMux. Format inspired by [Keep a Changelog](https://keepachangelog.com/);
 versions follow [SemVer](https://semver.org/).
 
+## [0.5.0] — 2026-12-25
+
+### Added
+- **Dynamic model roster** — engine `/v1/models` (ids + descriptions) read per account after start;
+  `GET /v1/models`, Playground/Panel/Group/Settings pickers use the real roster; aliases filtered;
+  unknown model → instant 400 `model_not_found`.
+- **Model fallback chain + escalation** — per-model 60 s timeout, retries `gemini-4-neon →
+  gemini-4-carbon → gemini-helium` (filtered by scope + roster); `gemini-auto` = Helium → Neon →
+  Carbon. Default model changed to **gemini-4-neon**; catalog re-ranked per AA Index v5.0.1.
+- **Error-type cooldowns** (timeout 45 s / 429 60 s / 5xx 20 s / network 15 s) instead of flat 30 s.
+- **Account pinning** via `X-GeminiMux-Account` header (chat, messages, responses, panel, group).
+- **Anthropic-compatible `/v1/messages`** (`x-api-key`, non-stream + SSE `message_start` … `message_stop`).
+- **OpenAI Responses API `/v1/responses`** (non-stream + SSE events).
+- **JSON mode** — `response_format` (`json_object` / `json_schema`) injects a strict JSON system prompt.
+- **`GET /metrics`** — uptime, pool, per-account cooldown, stats by endpoint/model/account, memory.
+- **Key management** — edit label/limits/scope of existing keys (`keys:update`), rotate secret
+  (`keys:rotate`, old key invalid immediately).
+- **Logs** — live push via IPC, search filter, stats cards (success %, avg, p95), per-account &
+  per-model breakdown, JSON/CSV export.
+- **Playground** — history + prompt library persisted on-device, markdown rendering with copy-able
+  code blocks, `Ctrl+Enter` to send.
+- **Markdown rendering** in Playground / Panel / Group Room (code fences, lists, links via external
+  browser, bold/italic/inline code).
+- **Light theme "Paper"** (Settings → Tema) with measured contrast (all pairs ≥ 4.5).
+- **Watchdog** — engine restart with exponential backoff (5 s → 120 s) + recovery log; rotating
+  `app.log` (1 MB) and uncaught-exception handlers.
+- **Encrypted Discord webhook** (safeStorage) — excluded from vault export.
+- Account **tier + roster count** in sidebar (derived from the engine roster).
+- **MCP** — new tools `gemini_groupchat`, `gemini_models`, `gemini_logs` (5 total).
+- Tests: 20 unit, 9 MCP checks, 43 e2e live checks.
+
 ## [0.4.0] — 2026-12-24
 
 ### Added

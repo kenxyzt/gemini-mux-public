@@ -20,7 +20,8 @@ export interface VaultLike {
 export function buildExport(vault: VaultLike, decrypt: (enc: string) => string): unknown {
   return {
     v: 1,
-    settings: vault.data.settings,
+    // webhook Discord = secret lokal, jangan ikut ke-export
+    settings: { ...vault.data.settings, discordWebhook: '', discordWebhookEnc: '' },
     apiKeys: vault.data.apiKeys.map((k) => ({
       id: k.id,
       label: k.label,
