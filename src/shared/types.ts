@@ -1,0 +1,133 @@
+export interface AccountInfo {
+  id: string
+  label: string
+  email: string | null
+  loggedIn: boolean
+  allowApi: boolean
+  createdAt: number
+  lastCheck: number | null
+  defaultModel: string | null
+  engine: { running: boolean; port: number | null; healthy: boolean }
+}
+
+export interface ApiKeyInfo {
+  id: string
+  label: string
+  prefix: string
+  hourlyLimit: number
+  dailyLimit: number
+  requests: number
+  hourUsed: number
+  dayUsed: number
+  createdAt: number
+  /** Pemakaian 24 jam terakhir (paling lama → paling baru) buat sparkline. */
+  hours: number[]
+  scope?: { models: string[]; accounts: string[]; endpoints: string[] }
+}
+
+export interface GatewayState {
+  running: boolean
+  host: string
+  port: number
+  baseUrl: string
+  error: string | null
+}
+
+export interface Settings {
+  gatewayPort: number
+  autoStart: boolean
+  temporaryChats: boolean
+  discordWebhook: string
+}
+
+export interface RequestLogEntry {
+  id: string
+  ts: number
+  endpoint: string
+  key: string
+  keyPrefix: string
+  model: string
+  account: string
+  ok: boolean
+  status: number
+  ms: number
+  stream: boolean
+  error?: string
+}
+
+export interface EngineLogInfo {
+  text: string
+  path: string | null
+  summary: string
+}
+
+export interface GatewayTestResult {
+  ok: boolean
+  status: number
+  ms: number
+  models: number
+  error?: string
+}
+
+export interface UpdateState {
+  status: 'dev' | 'idle' | 'checking' | 'available' | 'not-available' | 'downloading' | 'downloaded' | 'error'
+  version?: string
+  percent?: number
+  message?: string
+}
+
+export interface AppState {
+  accounts: AccountInfo[]
+  activeAccountId: string | null
+  apiKeys: ApiKeyInfo[]
+  gateway: GatewayState
+  settings: Settings
+  dataDir: string
+  version: string
+}
+
+export interface PlayResult {
+  ok: boolean
+  text: string
+  error?: string
+  accountId: string | null
+  label: string | null
+  ms: number
+}
+
+export interface PanelAnswer {
+  accountId: string
+  label: string
+  ok: boolean
+  text: string
+  ms: number
+  error?: string
+}
+
+export interface PanelResult {
+  id: string
+  object: 'panel'
+  model: string
+  answers: PanelAnswer[]
+  judge?: PanelAnswer
+  ms: number
+}
+
+export interface GroupTurn {
+  accountId: string
+  label: string
+  round: number
+  ok: boolean
+  text: string
+  ms: number
+  error?: string
+}
+
+export interface GroupResult {
+  id: string
+  object: 'groupchat'
+  topic: string
+  turns: GroupTurn[]
+  final: PanelAnswer | null
+  ms: number
+}

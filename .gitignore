@@ -1,0 +1,8 @@
+node_modules/
+out/
+dist/
+tests/.tmp*
+*.log
+resources/engine/*.log
+.DS_Store
+tests/e2e-shots/

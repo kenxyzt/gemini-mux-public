@@ -1,0 +1,145 @@
+import type {
+  AccountInfo,
+  AppState,
+  EngineLogInfo,
+  GatewayTestResult,
+  GroupResult,
+  GroupTurn,
+  PanelAnswer,
+  PanelResult,
+  PlayResult,
+  RequestLogEntry,
+  UpdateState
+} from './types'
+
+export interface CreateAccountInput {
+  label?: string
+}
+
+export interface ImportAccountInput {
+  label?: string
+  cookieJson: string
+}
+
+export interface UpdateAccountInput {
+  label?: string
+  allowApi?: boolean
+  defaultModel?: string | null
+}
+
+export interface PlaygroundInput {
+  requestId?: string
+  model?: string
+  accountId?: string | null
+  messages: { role: string; content: unknown }[]
+}
+
+export interface PanelInput {
+  requestId?: string
+  model?: string
+  prompt: string
+  images?: string[]
+  accountIds: string[]
+  judge: boolean
+}
+
+export interface GroupInput {
+  requestId?: string
+  model?: string
+  topic: string
+  accountIds: string[]
+  rounds: number
+  summarize?: boolean
+  images?: string[]
+}
+
+export type PlayEvent = { requestId: string; type: 'delta'; text: string }
+export type PanelEvent =
+  | { requestId: string; type: 'answer'; answer: PanelAnswer }
+  | { requestId: string; type: 'judge'; judge: PanelAnswer }
+export type GroupEvent =
+  | { requestId: string; type: 'turn'; turn: GroupTurn }
+  | { requestId: string; type: 'final'; final: PanelAnswer | null }
+
+export interface KeyInput {
+  label?: string
+  hourlyLimit?: number
+  dailyLimit?: number
+  /** Scope opsional (kosong = semua). */
+  models?: string[]
+  accounts?: string[]
+  endpoints?: string[]
+}
+
+export interface SettingsPatch {
+  gatewayPort?: number
+  autoStart?: boolean
+  temporaryChats?: boolean
+  discordWebhook?: string
+}
+
+export interface ViewRect {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+export interface CreatedKey {
+  id: string
+  key: string
+}
+
+export interface GeminiMuxApi {
+  getState(): Promise<AppState>
+  onState(cb: (s: AppState) => void): () => void
+
+  createAccount(input: CreateAccountInput): Promise<AccountInfo>
+  importAccount(input: ImportAccountInput): Promise<AccountInfo>
+  updateAccount(id: string, patch: UpdateAccountInput): Promise<void>
+  deleteAccount(id: string): Promise<void>
+  probeAccount(id: string): Promise<AccountInfo | null>
+
+  selectAccount(id: string | null): Promise<void>
+  setViewBounds(rect: ViewRect): Promise<void>
+  setOverlay(overlay: boolean): Promise<void>
+  reloadView(id: string): Promise<void>
+  viewLogin(id: string): Promise<void>
+
+  playground(input: PlaygroundInput): Promise<PlayResult>
+  panelRun(input: PanelInput): Promise<PanelResult>
+  groupRun(input: GroupInput): Promise<GroupResult>
+  cancelRun(requestId: string): Promise<boolean>
+  onPlayEvent(cb: (ev: PlayEvent) => void): () => void
+  onPanelEvent(cb: (ev: PanelEvent) => void): () => void
+  onGroupEvent(cb: (ev: GroupEvent) => void): () => void
+
+  createKey(input: KeyInput): Promise<CreatedKey>
+  deleteKey(id: string): Promise<void>
+  copyKey(id: string): Promise<boolean>
+  copyText(text: string): Promise<void>
+
+  updateSettings(patch: SettingsPatch): Promise<void>
+  exportVault(passphrase: string): Promise<string | null>
+  importVault(passphrase: string): Promise<ImportVaultResult | null>
+
+  getLogs(): Promise<RequestLogEntry[]>
+  getEngineLog(id: string): Promise<EngineLogInfo>
+  testGateway(keyId?: string): Promise<GatewayTestResult>
+  sendAlertTest(): Promise<boolean>
+
+  getUpdateState(): Promise<UpdateState>
+  checkUpdates(): Promise<UpdateState>
+  installUpdate(): Promise<void>
+  onUpdateEvent(cb: (st: UpdateState) => void): () => void
+  onOpenModal(cb: (m: string) => void): () => void
+
+  openDataDir(): Promise<void>
+  quitApp(): Promise<void>
+}
+
+export interface ImportVaultResult {
+  path: string
+  keysAdded: number
+  accountsAdded: number
+}

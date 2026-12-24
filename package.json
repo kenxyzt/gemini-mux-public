@@ -1,0 +1,97 @@
+{
+  "name": "geminimux",
+  "productName": "GeminiMux",
+  "version": "0.4.0",
+  "description": "Local app for multiple Gemini web accounts — isolated browser session per account, account pool, OpenAI-compatible API gateway (Playground + Panel + Group Room), tray, installer.",
+  "main": "./out/main/index.js",
+  "private": true,
+  "license": "MIT",
+  "author": "kenxyzt",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/kenxyzt/gemini-mux-public.git"
+  },
+  "homepage": "https://github.com/kenxyzt/gemini-mux-public#readme",
+  "bugs": {
+    "url": "https://github.com/kenxyzt/gemini-mux-public/issues"
+  },
+  "build": {
+    "appId": "dev.kenxyzt.geminimux",
+    "productName": "GeminiMux",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "out/**/*",
+      "package.json",
+      "build/icon.png"
+    ],
+    "extraResources": [
+      {
+        "from": "resources/engine",
+        "to": "engine",
+        "filter": [
+          "**/*"
+        ]
+      }
+    ],
+    "asar": true,
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "artifactName": "GeminiMux-Setup-${version}.${ext}",
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "kenxyzt",
+        "repo": "gemini-mux-public"
+      }
+    ]
+  },
+  "scripts": {
+    "dev": "electron-vite dev",
+    "build": "electron-vite build",
+    "start": "electron-vite preview",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "node tests/unit.test.mjs && node tests/mcp.test.mjs",
+    "test:e2e": "node tests/e2e.mjs",
+    "dist": "npm run build && electron-builder --win nsis --x64 --publish never",
+    "test:packaged": "node tests/packaged-smoke.mjs",
+    "mcp": "node mcp/geminimux-mcp.mjs"
+  },
+  "devDependencies": {
+    "@fontsource-variable/ibm-plex-sans": "^5.3.1",
+    "@fontsource/ibm-plex-mono": "^5.3.2",
+    "@types/node": "^24.0.0",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
+    "electron-vite": "^6.0.0",
+    "playwright-core": "^1.66.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "typescript": "~5.9.3",
+    "vite": "^8.4.5"
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.11"
+  }
+}
