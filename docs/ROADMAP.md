@@ -29,6 +29,8 @@ Test status: `npm test` 13 unit + 7 MCP pass · `npm run test:e2e` **32/32 pass*
 - [x] Tests: 4 new unit suites (stats hours, scope/resolveModel, modelsPayload filter, alerts
       webhook via local HTTP server) + 8 new e2e checks (scope 403s, Logs modal, Settings,
       testGateway, Quick Switcher, default model)
+- [x] **Repo presentation** — banner, sanitized demo screenshots (`tests/docs-shots.mjs`),
+      architecture diagram, badges, `LICENSE`, `CHANGELOG.md`, GitHub topics, README rewrite
 
 ## v0.3.0 — "Workbench" UI redesign + stop run, quick switcher, vault, MCP panel
 

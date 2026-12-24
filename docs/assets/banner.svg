@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="280" viewBox="0 0 1200 280" role="img" aria-label="GeminiMux — multiple Gemini web accounts behind one OpenAI-compatible local gateway">
+  <rect width="1200" height="280" fill="#0f1012"/>
+  <rect x="0.5" y="0.5" width="1199" height="279" fill="none" stroke="#2c2f36"/>
+
+  <!-- brand mark -->
+  <rect x="56" y="52" width="44" height="44" rx="5" fill="#1b1d22" stroke="#3a3e47"/>
+  <path d="M78 59l3.2 8.8L90 71l-8.8 3.2L78 83l-3.2-8.8L66 71l8.8-3.2L78 59z" fill="#ff6a3d"/>
+
+  <text x="116" y="86" font-family="ui-monospace, 'Cascadia Mono', Consolas, 'Courier New', monospace" font-size="46" font-weight="700" fill="#ecebe6" letter-spacing="0.5">GeminiMux</text>
+  <text x="118" y="122" font-family="system-ui, 'Segoe UI', Arial, sans-serif" font-size="18" fill="#a3a29b">Multiple Gemini web accounts behind one OpenAI-compatible local gateway</text>
+
+  <!-- chips -->
+  <g font-family="ui-monospace, 'Cascadia Mono', Consolas, monospace" font-size="12.5" fill="#a3a29b">
+    <rect x="118" y="150" width="150" height="30" rx="4" fill="none" stroke="#3a3e47"/>
+    <text x="193" y="169" text-anchor="middle">OpenAI API · SSE</text>
+    <rect x="280" y="150" width="122" height="30" rx="4" fill="none" stroke="#3a3e47"/>
+    <text x="341" y="169" text-anchor="middle">MCP (stdio)</text>
+    <rect x="414" y="150" width="168" height="30" rx="4" fill="none" stroke="#3a3e47"/>
+    <text x="498" y="169" text-anchor="middle">Panel &amp; Group Room</text>
+    <rect x="594" y="150" width="122" height="30" rx="4" fill="none" stroke="#3a3e47"/>
+    <text x="655" y="169" text-anchor="middle">No API key</text>
+  </g>
+
+  <text x="118" y="222" font-family="ui-monospace, 'Cascadia Mono', Consolas, monospace" font-size="12.5" fill="#8a8a83">Electron + React + TypeScript  ·  Go sidecar per account  ·  Windows installer  ·  MIT</text>
+
+  <!-- terminal card -->
+  <rect x="770" y="40" width="382" height="200" rx="6" fill="#0b0c0f" stroke="#2c2f36"/>
+  <circle cx="792" cy="60" r="4" fill="#ff6a3d"/>
+  <text x="806" y="64" font-family="ui-monospace, 'Cascadia Mono', Consolas, monospace" font-size="11" fill="#8a8a83">127.0.0.1:8791</text>
+  <line x1="770" y1="78" x2="1152" y2="78" stroke="#2c2f36"/>
+
+  <g font-family="ui-monospace, 'Cascadia Mono', Consolas, monospace" font-size="12" fill="#cfccc4">
+    <text x="790" y="102" fill="#ff8a63">$</text>
+    <text x="806" y="102">curl 127.0.0.1:8791/v1/chat/completions \</text>
+    <text x="806" y="122">-H "Authorization: Bearer gm_..." \</text>
+    <text x="806" y="142">-d '{"model":"gemini-4-argon", ...}'</text>
+  </g>
+  <line x1="790" y1="160" x2="1132" y2="160" stroke="#20242d"/>
+  <g font-family="ui-monospace, 'Cascadia Mono', Consolas, monospace" font-size="11.5">
+    <text x="790" y="182" fill="#5fd08a">● 200 OK</text>
+    <text x="858" y="182" fill="#8a8a83">4.1s · stream · gemini-4-argon</text>
+    <text x="790" y="204" fill="#a3a29b">pool 2/2 accounts · keys 2 · logs on</text>
+    <text x="790" y="224" fill="#8a8a83">panel · groupchat · /v1/logs · MCP</text>
+  </g>
+</svg>

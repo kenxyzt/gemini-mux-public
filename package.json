@@ -73,7 +73,8 @@
     "test:e2e": "node tests/e2e.mjs",
     "dist": "npm run build && electron-builder --win nsis --x64 --publish never",
     "test:packaged": "node tests/packaged-smoke.mjs",
-    "mcp": "node mcp/geminimux-mcp.mjs"
+    "mcp": "node mcp/geminimux-mcp.mjs",
+    "docs:shots": "node tests/docs-shots.mjs"
   },
   "devDependencies": {
     "@fontsource-variable/ibm-plex-sans": "^5.3.1",
