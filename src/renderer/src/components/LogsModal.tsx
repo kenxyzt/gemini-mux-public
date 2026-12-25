@@ -81,6 +81,18 @@ export function LogsModal({ state, onClose, toast }: Props): React.JSX.Element {
       .catch(() => null)
   }, [accId])
 
+  // tail engine.log (polling 1.5 dtk) selama toggle Live nyala
+  useEffect(() => {
+    if (!live || !accId) return
+    const t = window.setInterval(() => {
+      void window.geminimux
+        .getEngineLog(accId)
+        .then(setEng)
+        .catch(() => null)
+    }, 1500)
+    return () => window.clearInterval(t)
+  }, [live, accId])
+
   const reloadEng = (): void => {
     if (accId) {
       void window.geminimux

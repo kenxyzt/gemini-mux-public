@@ -51,6 +51,10 @@ export interface Settings {
   autoStart: boolean
   temporaryChats: boolean
   discordWebhook: string
+  /** Alamat bind gateway: '127.0.0.1' (lokal) atau '0.0.0.0' (LAN/Tailscale). */
+  gatewayHost: string
+  /** TTL cache respons non-stream dalam detik (0 = off). */
+  cacheTtlSec: number
 }
 
 export interface RequestLogEntry {
@@ -99,6 +103,60 @@ export interface AppState {
   version: string
   /** Model yang tersedia di roster akun-akun (buat picker). */
   models: ModelOption[]
+  /** Leaderboard + riwayat Arena (Elo lokal). */
+  arena: ArenaState
+}
+
+export interface ArenaAnswer {
+  side: 'a' | 'b'
+  model: string
+  accountId: string
+  label: string
+  ok: boolean
+  text: string
+  ms: number
+  error?: string
+}
+
+export interface ArenaMatch {
+  id: string
+  ts: number
+  prompt: string
+  modelA: string
+  modelB: string
+  winner: 'a' | 'b' | 'draw' | null
+  decidedBy: 'auto' | 'manual' | null
+  judge?: { model: string; ok: boolean; text: string; ms: number; error?: string }
+  answerA: string
+  answerB: string
+  msA: number
+  msB: number
+}
+
+export interface ArenaResult {
+  id: string
+  object: 'arena'
+  prompt: string
+  modelA: string
+  modelB: string
+  answers: ArenaAnswer[]
+  judge?: { model: string; ok: boolean; text: string; ms: number; error?: string }
+  winner: 'a' | 'b' | 'draw' | null
+  decidedBy: 'auto' | 'manual' | null
+  ms: number
+}
+
+export interface EloEntry {
+  rating: number
+  wins: number
+  losses: number
+  draws: number
+  matches: number
+}
+
+export interface ArenaState {
+  ratings: Record<string, EloEntry>
+  matches: ArenaMatch[]
 }
 
 export interface PlayResult {

@@ -400,11 +400,142 @@ async function main() {
   }
   check('response_format json_object -> konten JSON valid', jr.status === 200 && jsonOk, `status=${jr.status}`)
 
+  // --- v0.6.0: cache respons ---
+  await ev(`window.geminimux.updateSettings({ cacheTtlSec: 60 })`)
+  const cacheBody = JSON.stringify({ model: 'gemini-4-neon', messages: [{ role: 'user', content: 'Reply with exactly one word: CACHE-OK' }] })
+  const cc1 = await fetch(base + '/chat/completions', { method: 'POST', headers: { ...H, 'content-type': 'application/json' }, body: cacheBody })
+  const cc1t = await cc1.text()
+  const cc2 = await fetch(base + '/chat/completions', { method: 'POST', headers: { ...H, 'content-type': 'application/json' }, body: cacheBody })
+  const cc2t = await cc2.text()
+  check('cache respons: request identik kedua -> x-geminimux-cache: hit', cc1.status === 200 && cc2.status === 200 && cc2.headers.get('x-geminimux-cache') === 'hit' && cc1t === cc2t, `h=${cc2.headers.get('x-geminimux-cache')}`)
+  await ev(`window.geminimux.updateSettings({ cacheTtlSec: 0 })`)
+
+  // --- v0.6.0: tool calling OpenAI (forced -> tool_calls, lalu hasil tool -> jawaban normal) ---
+  const wTool = {
+    type: 'function',
+    function: {
+      name: 'get_weather',
+      description: 'Ambil cuaca kota tertentu',
+      parameters: { type: 'object', properties: { city: { type: 'string' } }, required: ['city'] }
+    }
+  }
+  const tResp = await fetch(base + '/chat/completions', {
+    method: 'POST',
+    headers: { ...H, 'content-type': 'application/json' },
+    body: JSON.stringify({
+      model: 'gemini-4-neon',
+      tools: [wTool],
+      tool_choice: { type: 'function', function: { name: 'get_weather' } },
+      messages: [{ role: 'user', content: 'Cek cuaca di Bogor sekarang.' }]
+    })
+  })
+  const tJ = await tResp.json().catch(() => ({}))
+  let toolArgs = {}
+  try {
+    toolArgs = JSON.parse(tJ?.choices?.[0]?.message?.tool_calls?.[0]?.function?.arguments || '{}')
+  } catch {
+    toolArgs = {}
+  }
+  check(
+    'tools OpenAI: tool_choice wajib -> finish_reason tool_calls + nama & argumen valid',
+    tResp.status === 200 &&
+      tJ?.choices?.[0]?.finish_reason === 'tool_calls' &&
+      tJ?.choices?.[0]?.message?.tool_calls?.[0]?.function?.name === 'get_weather' &&
+      typeof toolArgs.city === 'string' &&
+      toolArgs.city.toLowerCase().includes('bogor'),
+    JSON.stringify(tJ?.choices?.[0]?.finish_reason) + ' ' + JSON.stringify(toolArgs)
+  )
+  const t2Resp = await fetch(base + '/chat/completions', {
+    method: 'POST',
+    headers: { ...H, 'content-type': 'application/json' },
+    body: JSON.stringify({
+      model: 'gemini-4-neon',
+      tools: [wTool],
+      messages: [
+        { role: 'user', content: 'Cek cuaca di Bogor sekarang.' },
+        { role: 'assistant', content: null, tool_calls: [{ id: 'call_e2e', type: 'function', function: { name: 'get_weather', arguments: '{"city":"Bogor"}' } }] },
+        { role: 'tool', tool_call_id: 'call_e2e', name: 'get_weather', content: '{"temp_c":24,"kondisi":"hujan ringan"}' }
+      ]
+    })
+  })
+  const t2J = await t2Resp.json().catch(() => ({}))
+  const t2Text = String(t2J?.choices?.[0]?.message?.content || '')
+  check(
+    'tools OpenAI: hasil tool dikirim balik -> jawaban normal memakai data tool',
+    t2Resp.status === 200 && t2J?.choices?.[0]?.finish_reason === 'stop' && t2Text.includes('24'),
+    `finish=${t2J?.choices?.[0]?.finish_reason} text=${t2Text.slice(0, 60)}`
+  )
+
+  // --- v0.6.0: tool_use Anthropic ---
+  const aToolResp = await fetch(base + '/messages', {
+    method: 'POST',
+    headers: { 'x-api-key': k.key, 'content-type': 'application/json' },
+    body: JSON.stringify({
+      model: 'gemini-4-neon',
+      max_tokens: 256,
+      tools: [{ name: 'get_weather', description: 'Ambil cuaca kota tertentu', input_schema: { type: 'object', properties: { city: { type: 'string' } }, required: ['city'] } }],
+      tool_choice: { type: 'tool', name: 'get_weather' },
+      messages: [{ role: 'user', content: 'Cek cuaca di Bogor sekarang.' }]
+    })
+  })
+  const aToolJ = await aToolResp.json().catch(() => ({}))
+  const tu = Array.isArray(aToolJ?.content) ? aToolJ.content.find((b) => b?.type === 'tool_use') : null
+  check(
+    'tools Anthropic: /v1/messages -> stop_reason tool_use + block tool_use (input.city)',
+    aToolResp.status === 200 && aToolJ?.stop_reason === 'tool_use' && tu?.name === 'get_weather' && String(tu?.input?.city || '').toLowerCase().includes('bogor'),
+    `stop=${aToolJ?.stop_reason} block=${JSON.stringify(tu?.input || null)}`
+  )
+
+  // --- v0.6.0: Arena + Elo lokal ---
+  const ar = await ev(`(async () => {
+    const r = await window.geminimux.arenaRun({ requestId: 'e2e-arena', prompt: 'Hitung 17*23. Jawab satu angka saja.', modelA: 'gemini-4-neon', modelB: 'gemini-helium', judgeModel: 'gemini-4-neon', judge: true })
+    let decided = r.winner
+    if (!r.winner) {
+      const ok = await window.geminimux.arenaDecide(r.id, 'a')
+      decided = ok ? 'a' : null
+    }
+    const st = await window.geminimux.getState()
+    return { r, decided, arena: st.arena }
+  })()`)
+  const ra = ar?.r
+  const rateA = ar?.arena?.ratings?.['gemini-4-neon']?.rating
+  const rateB = ar?.arena?.ratings?.['gemini-helium']?.rating
+  check(
+    'arena: 2 model jawab + juri + Elo tersimpan di state.arena',
+    ra?.object === 'arena' &&
+      ra?.answers?.length === 2 &&
+      ra.answers.every((a) => a.ok) &&
+      !!ra?.judge?.ok &&
+      !!ar?.decided &&
+      (ar.arena.matches || []).length >= 1 &&
+      typeof rateA === 'number' &&
+      typeof rateB === 'number' &&
+      (ar.decided === 'draw' || rateA !== 1500 || rateB !== 1500),
+    `winner=${ar?.decided} eloA=${rateA} eloB=${rateB} judge=${ra?.judge?.ok}`
+  )
+
+  // --- v0.6.0: bind host 0.0.0.0 (restart) lalu balik 127.0.0.1 ---
+  await ev(`window.geminimux.updateSettings({ gatewayHost: '0.0.0.0' })`)
+  await sleep(1200)
+  const hostState = await waitFor(async () => {
+    const st = await ev('window.geminimux.getState()')
+    return st.gateway.running && st.gateway.host === '0.0.0.0' && st.settings.gatewayHost === '0.0.0.0' ? st : null
+  }, 8000, 400).catch(() => null)
+  const hostTry = await fetch(base + '/models', { headers: H }).catch(() => null)
+  check('bind host 0.0.0.0 -> gateway restart & tetap reachable via 127.0.0.1', !!hostState && !!hostTry && hostTry.status === 200, `host=${hostState?.gateway?.host} status=${hostTry?.status}`)
+  await ev(`window.geminimux.updateSettings({ gatewayHost: '127.0.0.1' })`)
+  await sleep(1200)
+  const hostBack = await waitFor(async () => {
+    const st = await ev('window.geminimux.getState()')
+    return st.gateway.running && st.gateway.host === '127.0.0.1' ? st : null
+  }, 8000, 400).catch(() => null)
+  check('bind host balik 127.0.0.1', !!hostBack, `host=${hostBack?.gateway?.host}`)
+
   // --- /metrics + updateKey/rotateKey ---
   const rootUrl = base.replace(/\/v1$/, '')
   const metRes = await fetch(rootUrl + '/metrics')
   const metJ = await metRes.json().catch(() => ({}))
-  check('GET /metrics -> stats request + pool + accounts', metRes.status === 200 && metJ?.ok === true && metJ?.stats?.requests >= 3 && Array.isArray(metJ?.accounts), `requests=${metJ?.stats?.requests}`)
+  check('GET /metrics -> stats request + pool + accounts + queue/cache', metRes.status === 200 && metJ?.ok === true && metJ?.stats?.requests >= 3 && Array.isArray(metJ?.accounts) && metJ?.queue?.maxPerAccount === 2 && typeof metJ?.cache?.entries === 'number', `requests=${metJ?.stats?.requests}`)
 
   const ku = await ev(`(async () => {
     const c = await window.geminimux.createKey({ label: 'rotate-test', hourlyLimit: 5 })
@@ -483,11 +614,15 @@ async function main() {
   await ev(`window.geminimux.updateAccount(${JSON.stringify(info.id)}, { defaultModel: null })`)
 
   // --- state akhir + screenshot hub ---
-  const sEnd = await ev('window.geminimux.getState()')
+  const sEnd =
+    (await waitFor(async () => {
+      const stt = await ev('window.geminimux.getState()')
+      return stt.accounts[0]?.loggedIn === true && stt.accounts[0]?.engine?.healthy === true && stt.apiKeys.length === 3 ? stt : null
+    }, 20000, 500).catch(() => null)) || (await ev('window.geminimux.getState()'))
   check(
     'state akhir: 1 akun login, 3 key, engine sehat',
     sEnd.accounts.length === 1 && sEnd.accounts[0].loggedIn === true && sEnd.apiKeys.length === 3 && sEnd.accounts[0].engine.healthy === true,
-    `keys=${sEnd.apiKeys.length}`
+    `accounts=${sEnd.accounts.length} loggedIn=${sEnd.accounts[0]?.loggedIn} healthy=${sEnd.accounts[0]?.engine?.healthy} keys=${sEnd.apiKeys.length}`
   )
   await ev(`window.geminimux.selectAccount(null)`)
   await sleep(500)

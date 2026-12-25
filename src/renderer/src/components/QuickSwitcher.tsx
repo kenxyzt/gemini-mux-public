@@ -37,6 +37,7 @@ export function QuickSwitcher({ state, onClose, onModal }: Props): React.JSX.Ele
       { key: 'act-play', kind: 'Buka', label: 'Playground', hint: 'tes chat + streaming', run: () => onModal('playground') },
       { key: 'act-panel', kind: 'Buka', label: 'Panel', hint: 'best-of-N + juri', run: () => onModal('panel') },
       { key: 'act-group', kind: 'Buka', label: 'Ruang Grup', hint: 'diskusi multi-akun', run: () => onModal('group') },
+      { key: 'act-arena', kind: 'Buka', label: 'Arena', hint: 'duel 2 model + Elo lokal', run: () => onModal('arena') },
       { key: 'act-settings', kind: 'Buka', label: 'Pengaturan', hint: 'API key · port · vault', run: () => onModal('settings') },
       { key: 'act-add', kind: 'Buka', label: 'Tambah Akun', hint: 'login akun Gemini baru', run: () => onModal('add') }
     ]

@@ -3,6 +3,31 @@
 All notable changes to GeminiMux. Format inspired by [Keep a Changelog](https://keepachangelog.com/);
 versions follow [SemVer](https://semver.org/).
 
+## [0.6.0] — 2026-12-25
+
+### Added
+- **Arena (model duel + local Elo)** — same prompt to 2 models in parallel (exact model, no fallback),
+  judge model returns JSON winner (parsed + regex fallback), Elo K=24 stored in `vault.json`
+  (`arena.ratings`), manual "pick winner / draw" when undecided, leaderboard + recent duels in the
+  new Arena modal (topbar + Ctrl+K).
+- **Tool / function calling shim** — OpenAI `tools`/`tool_choice` on `/chat/completions` and
+  Anthropic `tools`/`tool_choice` on `/messages`; prompt directive injected into the last user
+  message, `{"tool_calls":[...]}` parsing, `tool_calls` / `tool_use` responses, streaming
+  synthesis (`openaiSse`, `anthropicToolSse`), `role:"tool"` / `tool_result` history conversion,
+  forced-call retry when the model answers plain text.
+- **Bind host setting** — `127.0.0.1` (default) or `0.0.0.0` (LAN/Tailscale) with gateway restart.
+- **Per-account request queue** — max 2 in-flight engine requests per account (slot-based, abortable).
+- **Response cache** — optional TTL cache for identical non-stream chat requests (`cacheTtlSec`,
+  default 0 = off, `x-geminimux-cache: hit`, max 64 entries).
+- **Live engine.log tail** — Logs modal polls `engine.log` every 1.5 s while **Live** is on.
+- `/metrics` now includes `queue` (depth, maxPerAccount) and `cache` (entries, ttlSec).
+- **Settings**: bind-host select + cache TTL field.
+
+### Fixed
+- Do not forward unknown request fields (`tools`, `tool_choice`, `response_format`, …) to the
+  engine — the web model refused when it saw undeclared tools in the payload.
+- e2e final state check waits for engine health (cookie-rotation resync restarts the sidecar).
+
 ## [0.5.0] — 2026-12-25
 
 ### Added

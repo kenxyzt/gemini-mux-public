@@ -1,7 +1,7 @@
 import type { AccountInfo, AppState } from '../../../shared/types'
 import { IconGear, IconLogs, IconPanel, IconPlay, IconReload, IconUsers } from './icons'
 
-export type ModalKind = 'add' | 'playground' | 'panel' | 'group' | 'settings' | 'palette' | 'logs'
+export type ModalKind = 'add' | 'playground' | 'panel' | 'group' | 'settings' | 'palette' | 'logs' | 'arena'
 
 interface Props {
   state: AppState
@@ -61,6 +61,9 @@ export function TopBar({ state, active, onModal, onReload }: Props) {
         </button>
         <button className="btn" onClick={() => onModal('group')}>
           <IconUsers size={13} /> Ruang Grup
+        </button>
+        <button className="btn" onClick={() => onModal('arena')} title="Duel 2 model + leaderboard Elo lokal">
+          Arena
         </button>
         <button className="btn ghost" onClick={() => onModal('settings')} title="Pengaturan" aria-label="Pengaturan">
           <IconGear size={14} />

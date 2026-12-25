@@ -46,8 +46,12 @@ export interface VaultData {
     /** Plain (legacy) — kosong kalau webhook disimpan terenkripsi di discordWebhookEnc. */
     discordWebhook: string
     discordWebhookEnc?: string
+    gatewayHost?: string
+    cacheTtlSec?: number
   }
   stats: Record<string, KeyStat>
+  /** Leaderboard + riwayat Arena (Elo lokal). */
+  arena?: { ratings: Record<string, any>; matches: any[] }
 }
 
 export function dataDir(): string {
@@ -59,8 +63,16 @@ function defaults(): VaultData {
     version: 1,
     accounts: [],
     apiKeys: [],
-    settings: { gatewayPort: 8791, autoStart: false, temporaryChats: false, discordWebhook: '' },
-    stats: {}
+    settings: {
+      gatewayPort: 8791,
+      autoStart: false,
+      temporaryChats: false,
+      discordWebhook: '',
+      gatewayHost: '127.0.0.1',
+      cacheTtlSec: 0
+    },
+    stats: {},
+    arena: { ratings: {}, matches: [] }
   }
 }
 
@@ -110,6 +122,12 @@ export class Vault {
       d.apiKeys = Array.isArray(raw.apiKeys) ? raw.apiKeys : []
       d.settings = { ...d.settings, ...(raw.settings && typeof raw.settings === 'object' ? raw.settings : {}) }
       d.stats = raw.stats && typeof raw.stats === 'object' ? raw.stats : {}
+      if (raw.arena && typeof raw.arena === 'object') {
+        d.arena = {
+          ratings: raw.arena.ratings && typeof raw.arena.ratings === 'object' ? raw.arena.ratings : {},
+          matches: Array.isArray(raw.arena.matches) ? raw.arena.matches.slice(0, 50) : []
+        }
+      }
       return d
     } catch {
       return defaults()

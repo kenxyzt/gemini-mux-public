@@ -3,6 +3,7 @@ import type { AppState } from '../../shared/types'
 import { errMsg, type ToastKind } from './lib'
 import { AddAccountModal } from './components/AddAccountModal'
 import { EmptyState } from './components/EmptyState'
+import { ArenaModal } from './components/ArenaModal'
 import { GroupChatModal } from './components/GroupChatModal'
 import { PanelModal } from './components/PanelModal'
 import { PlaygroundModal } from './components/PlaygroundModal'
@@ -60,7 +61,7 @@ export default function App(): React.JSX.Element {
 
   useEffect(() => {
     return window.geminimux.onOpenModal((m) => {
-      if (m === 'playground' || m === 'panel' || m === 'group' || m === 'settings' || m === 'add' || m === 'logs' || m === 'palette') {
+      if (m === 'playground' || m === 'panel' || m === 'group' || m === 'settings' || m === 'add' || m === 'logs' || m === 'palette' || m === 'arena') {
         setModal(m as ModalKind)
       }
     })
@@ -111,6 +112,7 @@ export default function App(): React.JSX.Element {
       {modal === 'settings' && <SettingsModal state={state} onClose={() => setModal(null)} toast={toast} />}
       {modal === 'palette' && <QuickSwitcher state={state} onClose={() => setModal(null)} onModal={setModal} />}
       {modal === 'logs' && <LogsModal state={state} onClose={() => setModal(null)} toast={toast} />}
+      {modal === 'arena' && <ArenaModal state={state} onClose={() => setModal(null)} toast={toast} />}
 
       <Toasts items={toasts} />
     </div>

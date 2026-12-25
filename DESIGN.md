@@ -107,3 +107,12 @@ orange darkened for AA. Measured WCAG contrast (script-checked):
 
 Hard-coded dark colors were replaced with tokens (`--code-bg`, `--code-text`, `--backdrop`,
 `--shadow`) so both themes share the same component CSS.
+
+
+## v0.6.0 additions
+
+Arena uses the existing result language: two `.answer-card`s in a 2-col grid, judge in
+`.judge-card`, leaderboard rows `.arena-lb-row` (rank, model name, Elo in accent mono, W/L/D in
+muted mono), recent duels as single-line rows. No new colors — accent/green/yellow only for
+ratings, winners and undecided status; layout is flat with hairline borders like the rest of the
+workbench.

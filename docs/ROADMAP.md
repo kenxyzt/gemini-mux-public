@@ -1,5 +1,41 @@
 # Roadmap GeminiMux
 
+## v0.6.0 — Arena, tool calling, scale & remote
+
+Test status: `npm test` 25 unit + 9 MCP pass · `npm run test:e2e` **50/50 pass** (live) ·
+`test:packaged` pass · `npm run dist` → `GeminiMux-Setup-0.6.0.exe`.
+
+### A. Model Arena + local Elo
+- [x] Duel 2 model (prompt sama, paralel, model persis tanpa fallback) + juri JSON
+      (`buildArenaJudgePrompt`, `parseJudgeWinner` JSON + regex fallback)
+- [x] `applyElo` / `eloUpdate` (K=24, start 1500; W/L/D, matches) disimpan di `vault.json` → `arena`
+- [x] Keputusan manual (A / B / seri) buat match yang belum diputus (`arenaDecide`)
+- [x] `ArenaModal`: pilih model A/B/juri, hasil + juri markdown, leaderboard Elo, duel terakhir
+
+### B. Tool / function calling
+- [x] Shim prompt: `normalizeTools` (OpenAI + Anthropic), `toolsInstruction` (directive ditempel di
+      pesan user terakhir — system prompt doang gak nurut sama model web), `withToolsDirective`
+      (termasuk mode `afterToolResult`)
+- [x] `parseToolCalls` (fence / JSON biasa / arguments string / multi-call), `openAIToolHistory`
+- [x] Response builder: `openaiToolResponse`, `openaiSse` (teks / tool_calls), `openaiTextResponse`,
+      `anthropicToolResponse`, `anthropicToolSse` (`input_json_delta`), `anthropicToChat` dukung
+      `tool_use` / `tool_result`
+- [x] Forced call retry (`toolsRetryText`) kalau model balas teks biasa; payload ke engine dibersihin
+      (jangan kirim `tools`/`tool_choice` asing — bikin model nolak)
+- [ ] Native tools di `/v1/responses` & multi-turn tool loop otomatis di dalam gateway (sekarang
+      client yang eksekusi tool, gateway cuma bolak-balik format)
+
+### C. Skala & remote
+- [x] **Bind host** `127.0.0.1` / `0.0.0.0` (Setting + restart gateway; auth API key tetap)
+- [x] **Queue per akun** (slot max 2/engine, waiter abortable) + `queue` di `/metrics`
+- [x] **Response cache** (`cacheTtlSec`, LRU 64, `x-geminimux-cache: hit`) + `cache` di `/metrics`
+- [x] **Live tail engine.log** di Logs modal (polling 1.5 dtk selama Live nyala)
+
+### D. Lain-lain
+- [x] Settings: bind-host select, cache TTL, tema, webhook terenkripsi (dari 0.5.0)
+- [ ] Vision workaround (masih `BardErrorInfo [1003]` di engine v1.5.0 — belum diakalin)
+- [ ] App PIN lock, code signing (sertifikat), e2e vault dialog
+
 ## v0.5.0 — model intelligence, Anthropic/Responses compat, UI polish, reliability
 
 Test status: `npm test` 20 unit + 9 MCP pass · `npm run test:e2e` **43/43 pass** (live) ·

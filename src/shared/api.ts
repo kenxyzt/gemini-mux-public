@@ -1,6 +1,8 @@
 import type {
   AccountInfo,
   AppState,
+  ArenaAnswer,
+  ArenaResult,
   EngineLogInfo,
   GatewayTestResult,
   GroupResult,
@@ -86,7 +88,24 @@ export interface SettingsPatch {
   autoStart?: boolean
   temporaryChats?: boolean
   discordWebhook?: string
+  gatewayHost?: string
+  cacheTtlSec?: number
 }
+
+export interface ArenaInput {
+  requestId?: string
+  prompt: string
+  modelA: string
+  modelB: string
+  judgeModel?: string
+  accountA?: string | null
+  accountB?: string | null
+  judge?: boolean
+}
+
+export type ArenaEvent =
+  | { requestId: string; type: 'answer'; answer: ArenaAnswer }
+  | { requestId: string; type: 'judge'; judge: { model: string; ok: boolean; text: string; ms: number; error?: string } }
 
 export interface ViewRect {
   x: number
@@ -123,6 +142,9 @@ export interface GeminiMuxApi {
   onPlayEvent(cb: (ev: PlayEvent) => void): () => void
   onPanelEvent(cb: (ev: PanelEvent) => void): () => void
   onGroupEvent(cb: (ev: GroupEvent) => void): () => void
+  arenaRun(input: ArenaInput): Promise<ArenaResult>
+  arenaDecide(matchId: string, winner: 'a' | 'b' | 'draw'): Promise<boolean>
+  onArenaEvent(cb: (ev: ArenaEvent) => void): () => void
 
   createKey(input: KeyInput): Promise<CreatedKey>
   updateKey(id: string, patch: KeyPatch): Promise<void>

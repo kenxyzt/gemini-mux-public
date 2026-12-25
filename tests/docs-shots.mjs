@@ -39,9 +39,10 @@ const stub = `
       { id: 'k2', label: 'studio', prefix: 'gm_9f8e7d', hourlyLimit: 0, dailyLimit: 0, requests: 22, hourUsed: 1, dayUsed: 6, createdAt: now, hours: hoursB, scope: { models: ['gemini-helium'], accounts: [], endpoints: ['chat'] } }
     ],
     gateway: { running: true, host: '127.0.0.1', port: 8791, baseUrl: 'http://127.0.0.1:8791/v1', error: null },
-    settings: { gatewayPort: 8791, autoStart: false, temporaryChats: false, discordWebhook: '' },
+    settings: { gatewayPort: 8791, autoStart: false, temporaryChats: false, discordWebhook: '', gatewayHost: '127.0.0.1', cacheTtlSec: 0 },
+    arena: { ratings: { 'gemini-4-neon': { rating: 1528, wins: 3, losses: 1, draws: 0, matches: 4 }, 'gemini-helium': { rating: 1472, wins: 1, losses: 3, draws: 0, matches: 4 } }, matches: [] },
     dataDir: 'C:\\\\Users\\\\demo\\\\AppData\\\\Roaming\\\\GeminiMux',
-    version: '0.5.0',
+    version: '0.6.0',
     models: [
       { id: 'gemini-4-neon', label: 'Gemini 4 Neon', description: 'Terbaik overall — coding agent & multi-step reasoning (AA 61)', tier: 'pro', accounts: ['Pro — Argon'] },
       { id: 'gemini-4-carbon', label: 'Gemini 4 Carbon', description: 'Long-context & agentic reasoning berat (AA 59–60)', tier: 'ultra', accounts: ['Pro — Argon'] },
@@ -94,6 +95,9 @@ const stub = `
     onPlayEvent: unsub,
     onPanelEvent: unsub,
     onGroupEvent: unsub,
+    arenaRun: () => Promise.resolve({ id: 'arena-demo', object: 'arena', prompt: '', modelA: 'gemini-4-neon', modelB: 'gemini-helium', answers: [], winner: null, decidedBy: null, ms: 0 }),
+    arenaDecide: () => Promise.resolve(true),
+    onArenaEvent: unsub,
     createKey: () => Promise.resolve({ id: 'kx', key: 'gm_demo' }),
     updateKey: () => Promise.resolve(),
     rotateKey: () => Promise.resolve('gm_rotated_demo'),

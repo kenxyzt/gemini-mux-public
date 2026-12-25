@@ -413,3 +413,19 @@ input[type='checkbox'] { accent-color: var(--accent); width: 14px; height: 14px;
 .lb-row .mono-sm { font-family: var(--mono); font-size: 10px; color: var(--muted); }
 .lb-row .lb-n { font-family: var(--mono); font-size: 10px; color: var(--muted); white-space: nowrap; }
 .lb-row .lb-err { font-family: var(--mono); font-size: 10px; color: var(--red); white-space: nowrap; }
+
+/* ---------- v0.6.0: Arena ---------- */
+.arena-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; margin-top: 10px; }
+.arena-lb { border: 1px solid var(--line); border-radius: var(--r); overflow: hidden; }
+.arena-lb-row { display: flex; gap: 9px; align-items: center; padding: 5px 9px; font-size: 12px; border-bottom: 1px solid var(--line); }
+.arena-lb-row:last-child { border-bottom: 0; }
+.arena-rank { font-family: var(--mono); font-size: 10px; color: var(--muted); width: 16px; flex: none; }
+.arena-lb-row .ell { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.arena-elo { font-family: var(--mono); font-size: 11.5px; font-weight: 600; color: var(--accent); }
+.arena-wld { font-family: var(--mono); font-size: 10px; color: var(--muted); white-space: nowrap; }
+.arena-matches { display: flex; flex-direction: column; gap: 4px; }
+.arena-match { display: flex; gap: 9px; align-items: baseline; font-size: 11.5px; }
+.arena-match .ell { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mono-dim { font-family: var(--mono); font-size: 10px; color: var(--faint); flex: none; }
+.arena-win { font-family: var(--mono); font-size: 10px; color: var(--green); white-space: nowrap; }
+.arena-undecided { font-family: var(--mono); font-size: 10px; color: var(--yellow); white-space: nowrap; }

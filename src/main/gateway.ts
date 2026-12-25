@@ -3,6 +3,10 @@ import { randomUUID } from 'node:crypto'
 import { Readable } from 'node:stream'
 import { DEFAULT_MODEL } from '../shared/models'
 import type {
+  ArenaAnswer,
+  ArenaMatch,
+  ArenaResult,
+  ArenaState,
   GatewayState,
   GroupResult,
   GroupTurn,
@@ -12,10 +16,14 @@ import type {
   RequestLogEntry
 } from '../shared/types'
 import {
+  applyElo,
   applyResponseFormat,
   anthropicResponse,
   anthropicSse,
+  anthropicToolResponse,
+  anthropicToolSse,
   anthropicToChat,
+  buildArenaJudgePrompt,
   bumpStat,
   buildGroupTurnSystem,
   buildGroupTurnUser,
@@ -27,8 +35,17 @@ import {
   modelChain as modelChainCore,
   modelsPayload,
   normalizeStat,
+  normalizeTools,
+  openAIToolHistory,
+  openaiSse,
+  openaiTextResponse,
+  openaiToolResponse,
+  parseJudgeWinner,
+  parseToolCalls,
   pickNext,
   resolveModel,
+  toolsInstruction,
+  withToolsDirective,
   responsesObject,
   responsesSse,
   responsesToChat,
@@ -36,7 +53,9 @@ import {
   scopeAllowsEndpoint,
   sseContentDeltas,
   type CooldownKind,
-  type RosterEntry
+  type EloEntry,
+  type RosterEntry,
+  type ToolCall
 } from './core'
 import type { EngineManager } from './engine'
 import type { StoredAccount, StoredKey, Vault } from './vault'
@@ -91,6 +110,11 @@ export class Gateway {
   private alertFn: ((kind: string, text: string) => void) | null = null
   private logListener: ((e: RequestLogEntry) => void) | null = null
   private startedAt = Date.now()
+  /** Antrean per akun: maks 2 request paralel ke 1 engine (capacity engine = 2). */
+  private slots = new Map<string, { busy: number; waiters: Array<() => void> }>()
+  private maxPerAccount = 2
+  /** Cache respons non-stream (hash request -> body JSON, TTL dari settings.cacheTtlSec). */
+  private cache = new Map<string, { at: number; body: string }>()
   private counters = {
     requests: 0,
     ok: 0,
@@ -105,11 +129,12 @@ export class Gateway {
     private engines: EngineManager,
     private notify: () => void
   ) {
+    const host = vault.data.settings.gatewayHost || '127.0.0.1'
     this.state = {
       running: false,
-      host: '127.0.0.1',
+      host,
       port: vault.data.settings.gatewayPort,
-      baseUrl: `http://127.0.0.1:${vault.data.settings.gatewayPort}/v1`,
+      baseUrl: `http://${host === '0.0.0.0' ? '127.0.0.1' : host}:${vault.data.settings.gatewayPort}/v1`,
       error: null
     }
   }
@@ -159,6 +184,8 @@ export class Gateway {
       pool: { accounts: this.vault.data.accounts.length, ready: this.eligible().length },
       accounts,
       stats: this.counters,
+      queue: { depth: this.queueDepth(), maxPerAccount: this.maxPerAccount },
+      cache: { entries: this.cache.size, ttlSec: Number(this.vault.data.settings.cacheTtlSec || 0) },
       memoryMb: Math.round(process.memoryUsage().rss / 1048576)
     }
   }
@@ -166,6 +193,7 @@ export class Gateway {
   async start(): Promise<boolean> {
     if (this.server) return true
     const port = this.vault.data.settings.gatewayPort
+    const host = this.vault.data.settings.gatewayHost || '127.0.0.1'
     const server = http.createServer((req, res) => {
       void this.handle(req, res)
     })
@@ -175,13 +203,14 @@ export class Gateway {
         resolve(false)
       }
       server.once('error', onError)
-      server.listen(port, '127.0.0.1', () => {
+      server.listen(port, host, () => {
         server.removeListener('error', onError)
         resolve(true)
       })
     })
     this.state.port = port
-    this.state.baseUrl = `http://127.0.0.1:${port}/v1`
+    this.state.host = host
+    this.state.baseUrl = `http://${host === '0.0.0.0' ? '127.0.0.1' : host}:${port}/v1`
     if (!ok) {
       this.state.running = false
       this.notify()
@@ -189,7 +218,6 @@ export class Gateway {
     }
     this.server = server
     this.state.running = true
-    this.state.host = '127.0.0.1'
     this.state.error = null
     this.notify()
     return true
@@ -388,6 +416,241 @@ export class Gateway {
     }
   }
 
+  // ---------- queue per akun, cache, fetch ke engine ----------
+
+  private queueDepth(): number {
+    let n = 0
+    for (const st of this.slots.values()) n += st.waiters.length
+    return n
+  }
+
+  private async acquireSlot(accountId: string, signal?: AbortSignal): Promise<() => void> {
+    let st = this.slots.get(accountId)
+    if (!st) {
+      st = { busy: 0, waiters: [] }
+      this.slots.set(accountId, st)
+    }
+    const slot = st
+    if (slot.busy < this.maxPerAccount) {
+      slot.busy++
+      return () => this.releaseSlot(accountId)
+    }
+    await new Promise<void>((resolve, reject) => {
+      const grant = (): void => {
+        signal?.removeEventListener('abort', onAbort)
+        slot.busy++
+        resolve()
+      }
+      const onAbort = (): void => {
+        const i = slot.waiters.indexOf(grant)
+        if (i >= 0) slot.waiters.splice(i, 1)
+        reject(new Error('dibatalkan'))
+      }
+      slot.waiters.push(grant)
+      signal?.addEventListener('abort', onAbort, { once: true })
+    })
+    return () => this.releaseSlot(accountId)
+  }
+
+  private releaseSlot(accountId: string): void {
+    const st = this.slots.get(accountId)
+    if (!st) return
+    st.busy = Math.max(0, st.busy - 1)
+    const next = st.waiters.shift()
+    if (next) next()
+  }
+
+  private async withSlot<T>(accountId: string, signal: AbortSignal | undefined, fn: () => Promise<T>): Promise<T> {
+    const release = await this.acquireSlot(accountId, signal)
+    try {
+      return await fn()
+    } finally {
+      release()
+    }
+  }
+
+  /** POST /v1/chat/completions ke engine lewat antrean slot akun. */
+  private async postEngine(accountId: string, port: number, body: string, signal?: AbortSignal): Promise<Response> {
+    return this.withSlot(accountId, signal, () =>
+      fetch(`http://127.0.0.1:${port}/v1/chat/completions`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body,
+        signal
+      })
+    )
+  }
+
+  private cacheGet(key: string, ttlMs: number): string | null {
+    const hit = this.cache.get(key)
+    if (!hit) return null
+    if (Date.now() - hit.at > ttlMs) {
+      this.cache.delete(key)
+      return null
+    }
+    return hit.body
+  }
+
+  private cachePut(key: string, body: string): void {
+    this.cache.set(key, { at: Date.now(), body })
+    if (this.cache.size > 64) {
+      const first = this.cache.keys().next().value
+      if (first !== undefined) this.cache.delete(first)
+    }
+  }
+
+  // ---------- Arena: duel 2 model + Elo lokal ----------
+
+  arenaState(): ArenaState {
+    const a = this.vault.data.arena
+    return {
+      ratings: (a?.ratings || {}) as Record<string, EloEntry>,
+      matches: ((a?.matches || []) as ArenaMatch[]).map((m) => ({ ...m }))
+    }
+  }
+
+  private async completeExact(acct: StoredAccount, model: string, messages: ChatMsg[], signal?: AbortSignal): Promise<PanelAnswer> {
+    this.active++
+    const t0 = Date.now()
+    try {
+      const info = this.engines.info(acct.id)
+      if (!info.running || !info.port) {
+        return { accountId: acct.id, label: acct.label, ok: false, text: '', ms: 0, error: 'engine belum jalan', model }
+      }
+      const resp = await this.postEngine(acct.id, info.port, JSON.stringify({ model, messages, stream: false }), signal ?? AbortSignal.timeout(60000))
+      if (!resp.ok) {
+        const errText = await resp.text().catch(() => '')
+        return { accountId: acct.id, label: acct.label, ok: false, text: '', ms: Date.now() - t0, error: `upstream HTTP ${resp.status}${errText ? ': ' + errText.slice(0, 160) : ''}`, model }
+      }
+      const data = (await resp.json()) as any
+      return { accountId: acct.id, label: acct.label, ok: true, text: String(data?.choices?.[0]?.message?.content ?? ''), ms: Date.now() - t0, model }
+    } catch (e: any) {
+      return {
+        accountId: acct.id,
+        label: acct.label,
+        ok: false,
+        text: '',
+        ms: Date.now() - t0,
+        error: e?.name === 'TimeoutError' ? 'timeout 60 dtk' : String(e?.message || e),
+        model
+      }
+    } finally {
+      this.active--
+    }
+  }
+
+  private pickArenaAccount(preferred?: string | null): StoredAccount {
+    if (preferred) {
+      const a = this.vault.data.accounts.find((x) => x.id === preferred || x.label.toLowerCase() === preferred.toLowerCase())
+      if (!a) throw httpError(400, 'account_not_found', `account_not_found: akun "${preferred}" gak ketemu`)
+      if (!a.loggedIn || !a.allowApi || !this.engines.info(a.id).healthy) throw httpError(503, 'no_accounts', `no_accounts: akun "${a.label}" belum siap`)
+      return a
+    }
+    const elig = this.eligible()
+    if (!elig.length) throw httpError(503, 'no_accounts', 'no_accounts: belum ada akun Gemini yang login & siap dipakai')
+    const pick = pickNext(elig, this.rr)
+    this.rr = pick.rr
+    return pick.item as StoredAccount
+  }
+
+  async arena(
+    input: {
+      prompt: string
+      modelA: string
+      modelB: string
+      judgeModel?: string
+      accountA?: string | null
+      accountB?: string | null
+      judge?: boolean
+    },
+    onEvent?: (ev: { type: 'answer'; answer: ArenaAnswer } | { type: 'judge'; judge: { model: string; ok: boolean; text: string; ms: number; error?: string } }) => void,
+    signal?: AbortSignal
+  ): Promise<ArenaResult> {
+    const prompt = String(input.prompt || '').trim()
+    if (!prompt) throw httpError(400, 'invalid_request_error', 'prompt wajib diisi')
+    const modelA = String(input.modelA || '').trim()
+    const modelB = String(input.modelB || '').trim()
+    if (!modelA || !modelB || modelA === modelB) throw httpError(400, 'invalid_request_error', 'pilih dua model yang berbeda buat Arena')
+    const t0 = Date.now()
+    const acctA = this.pickArenaAccount(input.accountA)
+    const acctB = this.pickArenaAccount(input.accountB)
+    const msgs: ChatMsg[] = [{ role: 'user', content: prompt }]
+    const [ra, rb] = await Promise.all([this.completeExact(acctA, modelA, msgs, signal), this.completeExact(acctB, modelB, msgs, signal)])
+    const ansA: ArenaAnswer = { side: 'a', model: modelA, accountId: acctA.id, label: acctA.label, ok: ra.ok, text: ra.text, ms: ra.ms, ...(ra.error ? { error: ra.error } : {}) }
+    const ansB: ArenaAnswer = { side: 'b', model: modelB, accountId: acctB.id, label: acctB.label, ok: rb.ok, text: rb.text, ms: rb.ms, ...(rb.error ? { error: rb.error } : {}) }
+    onEvent?.({ type: 'answer', answer: ansA })
+    onEvent?.({ type: 'answer', answer: ansB })
+
+    let judge: { model: string; ok: boolean; text: string; ms: number; error?: string } | undefined
+    let winner: 'a' | 'b' | 'draw' | null = null
+    let decidedBy: 'auto' | 'manual' | null = null
+    if (input.judge !== false && ra.ok && rb.ok && !signal?.aborted) {
+      const jModel = String(input.judgeModel || DEFAULT_MODEL).trim() || DEFAULT_MODEL
+      const jp = buildArenaJudgePrompt(prompt, { model: modelA, text: ra.text }, { model: modelB, text: rb.text })
+      const ja = await this.completeWith(acctA, jModel, [
+        { role: 'system', content: jp.system },
+        { role: 'user', content: jp.user }
+      ], signal)
+      judge = { model: ja.model || jModel, ok: ja.ok, text: ja.text, ms: ja.ms, ...(ja.error ? { error: ja.error } : {}) }
+      onEvent?.({ type: 'judge', judge })
+      if (ja.ok) {
+        const parsed = parseJudgeWinner(ja.text)
+        if (parsed) {
+          winner = parsed
+          decidedBy = 'auto'
+        }
+      }
+    }
+
+    const id = 'arena-' + randomUUID().slice(0, 8)
+    const match: ArenaMatch = {
+      id,
+      ts: Date.now(),
+      prompt: prompt.slice(0, 500),
+      modelA,
+      modelB,
+      winner,
+      decidedBy,
+      judge,
+      answerA: ra.text.slice(0, 800),
+      answerB: rb.text.slice(0, 800),
+      msA: ra.ms,
+      msB: rb.ms
+    }
+    if (!this.vault.data.arena) this.vault.data.arena = { ratings: {}, matches: [] }
+    if (winner && ra.ok && rb.ok) {
+      this.vault.data.arena.ratings = applyElo(this.vault.data.arena.ratings as Record<string, EloEntry>, modelA, modelB, winner) as any
+    }
+    this.vault.data.arena.matches = [match, ...(this.vault.data.arena.matches || [])].slice(0, 50)
+    this.vault.save()
+    return {
+      id,
+      object: 'arena',
+      prompt,
+      modelA,
+      modelB,
+      answers: [ansA, ansB],
+      judge,
+      winner,
+      decidedBy,
+      ms: Date.now() - t0
+    }
+  }
+
+  /** Pilih pemenang manual buat match yang belum diputus (winner null). Balikin true kalau Elo diterapkan. */
+  decideArena(matchId: string, winner: 'a' | 'b' | 'draw'): boolean {
+    const arena = this.vault.data.arena
+    if (!arena) return false
+    const m = (arena.matches || []).find((x: ArenaMatch) => x.id === matchId) as ArenaMatch | undefined
+    if (!m || m.winner) return false
+    if (winner !== 'a' && winner !== 'b' && winner !== 'draw') return false
+    m.winner = winner
+    m.decidedBy = 'manual'
+    arena.ratings = applyElo((arena.ratings || {}) as Record<string, EloEntry>, m.modelA, m.modelB, winner) as any
+    this.vault.save()
+    return true
+  }
+
   /**
    * Satu completion non-stream ke sidecar milik 1 akun.
    * Coba rantai model (utama → fallback) sebelum nyerah; auto-refresh cookie sekali kalau 401.
@@ -423,12 +686,12 @@ export class Gateway {
           return { accountId: acct.id, label: acct.label, ok: false, text: '', ms: Date.now() - t0, error: 'engine belum jalan' }
         }
         try {
-          const resp = await fetch(`http://127.0.0.1:${info.port}/v1/chat/completions`, {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
+          const resp = await this.postEngine(
+            acct.id,
+            info.port,
             body,
-            signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(60000)]) : AbortSignal.timeout(60000)
-          })
+            signal ? AbortSignal.any([signal, AbortSignal.timeout(60000)]) : AbortSignal.timeout(60000)
+          )
           if (resp.ok) {
             const data = (await resp.json()) as any
             const text = String(data?.choices?.[0]?.message?.content ?? '')
@@ -530,12 +793,12 @@ export class Gateway {
             return { ok: false, text: '', error: 'engine belum jalan', accountId: acc.id, label: acc.label, ms: Date.now() - t0 }
           }
           try {
-            const resp = await fetch(`http://127.0.0.1:${info.port}/v1/chat/completions`, {
-              method: 'POST',
-              headers: { 'content-type': 'application/json' },
-              body: JSON.stringify({ model, messages: opts.messages, stream: true }),
-              signal: opts.signal ?? AbortSignal.timeout(90000)
-            })
+            const resp = await this.postEngine(
+              acc.id,
+              info.port,
+              JSON.stringify({ model, messages: opts.messages, stream: true }),
+              opts.signal ?? AbortSignal.timeout(90000)
+            )
             if (!resp.ok) {
               const errText = await resp.text().catch(() => '')
               if (resp.status === 401 && attempt === 0) {
@@ -925,6 +1188,28 @@ export class Gateway {
     }
   }
 
+  /** Retry sekali kalau tool_choice dipaksa tapi model balas teks biasa (bukan JSON tool_calls). */
+  private async toolsRetryText(
+    acct: StoredAccount,
+    model: string,
+    baseMsgs: ChatMsg[],
+    directive: string,
+    signal?: AbortSignal
+  ): Promise<{ text: string; calls: ToolCall[] | null }> {
+    const msgs = withToolsDirective(baseMsgs, directive + '\nPENTING: respons WAJIB berupa JSON {"tool_calls":[...]} valid saja — tanpa teks lain, tanpa penjelasan.', {})
+    const info = this.engines.info(acct.id)
+    if (!info.running || !info.port) return { text: '', calls: null }
+    try {
+      const r = await this.postEngine(acct.id, info.port, JSON.stringify({ model, messages: msgs, stream: false }), signal ?? AbortSignal.timeout(60000))
+      if (!r.ok) return { text: '', calls: null }
+      const j: any = await r.json().catch(() => null)
+      const text = String(j?.choices?.[0]?.message?.content ?? '')
+      return { text, calls: parseToolCalls(text) }
+    } catch {
+      return { text: '', calls: null }
+    }
+  }
+
   private async httpChat(
     req: http.IncomingMessage,
     res: http.ServerResponse,
@@ -957,7 +1242,21 @@ export class Gateway {
     body: any,
     key: StoredKey
   ): Promise<void> {
-    const conv = anthropicToChat(body)
+    const aTools = normalizeTools(body?.tools, 'anthropic')
+    const useTools = aTools.length > 0 && body?.tool_choice?.type !== 'none'
+    let conv = anthropicToChat(body)
+    let aBase: ChatMsg[] = []
+    let aDirective = ''
+    let aForced = ''
+    if (useTools) {
+      aForced = body?.tool_choice?.type === 'tool' ? String(body?.tool_choice?.name || '') : ''
+      const origMsgs = Array.isArray(body?.messages) ? body.messages : []
+      const lastM = origMsgs[origMsgs.length - 1]
+      const afterTool = !!lastM && Array.isArray(lastM.content) && lastM.content.some((b: any) => b?.type === 'tool_result')
+      aBase = conv.messages
+      aDirective = toolsInstruction(aTools, aForced || null)
+      conv = { ...conv, messages: withToolsDirective(aBase, aDirective, { afterToolResult: afterTool }) }
+    }
     const log = this.beginLog('/v1/messages', key, conv.model, conv.stream)
     this.active++
     try {
@@ -980,6 +1279,29 @@ export class Gateway {
           log.status = 200
           this.bump(key.id)
           const model = ans.model || conv.model || DEFAULT_MODEL
+          let tCalls = useTools ? parseToolCalls(ans.text) : null
+          let tText = ans.text
+          if (useTools && !tCalls && aForced) {
+            const rr = await this.toolsRetryText(acct, model, aBase, aDirective, ac.signal)
+            if (rr.calls) {
+              tCalls = rr.calls
+              tText = rr.text
+            }
+          }
+          if (tCalls) {
+            if (conv.stream) {
+              res.writeHead(200, {
+                ...CORS,
+                'content-type': 'text/event-stream; charset=utf-8',
+                'cache-control': 'no-cache, no-transform',
+                connection: 'keep-alive'
+              })
+              res.end(anthropicToolSse(tCalls, tText, model))
+            } else {
+              sendJson(res, 200, anthropicToolResponse(tCalls, tText, model))
+            }
+            return
+          }
           if (conv.stream) {
             res.writeHead(200, {
               ...CORS,
@@ -987,14 +1309,14 @@ export class Gateway {
               'cache-control': 'no-cache, no-transform',
               connection: 'keep-alive'
             })
-            res.end(anthropicSse(ans.text, model))
+            res.end(anthropicSse(tText, model))
           } else {
             sendJson(
               res,
               200,
-              anthropicResponse(ans.text, model, {
+              anthropicResponse(tText, model, {
                 inputTokens: estimateTokens(JSON.stringify(conv.messages)),
-                outputTokens: estimateTokens(ans.text)
+                outputTokens: estimateTokens(tText)
               })
             )
           }
@@ -1097,8 +1419,39 @@ export class Gateway {
     const pin = String(req.headers['x-geminimux-account'] || '').trim()
     const order = this.candidates(3, key, pin)
     if (!order.length) throw httpError(503, 'no_accounts', 'no_accounts: belum ada akun Gemini yang login & siap dipakai')
-    const messages = applyResponseFormat(body.messages, body.response_format)
-    const baseBody = { ...body, messages }
+    const tools = normalizeTools(body.tools, 'openai')
+    const useTools = tools.length > 0 && body.tool_choice !== 'none'
+    let messages = applyResponseFormat(body.messages, body.response_format)
+    let toolBaseMessages: ChatMsg[] = []
+    let directiveText = ''
+    let forcedTool = ''
+    if (useTools) {
+      messages = openAIToolHistory(body.messages)
+      if (body.response_format) messages = applyResponseFormat(messages, body.response_format)
+      forcedTool = typeof body.tool_choice === 'object' && body.tool_choice?.type === 'function' ? String(body.tool_choice?.function?.name || '') : ''
+      const orig = Array.isArray(body.messages) ? body.messages : []
+      const lastOrig = orig[orig.length - 1]
+      const afterTool = !!lastOrig && lastOrig.role === 'tool'
+      toolBaseMessages = messages
+      directiveText = toolsInstruction(tools, forcedTool || null)
+      messages = withToolsDirective(toolBaseMessages, directiveText, { afterToolResult: afterTool })
+    }
+    // cache respons non-stream (kalau cacheTtlSec > 0)
+    const cacheTtlMs = Math.max(0, Number(this.vault.data.settings.cacheTtlSec || 0)) * 1000
+    const cacheKey = !stream && !useTools && cacheTtlMs > 0 ? JSON.stringify({ model: body.model || '', messages, rf: body.response_format || null }) : ''
+    if (cacheKey) {
+      const hit = this.cacheGet(cacheKey, cacheTtlMs)
+      if (hit) {
+        log.ok = true
+        log.status = 200
+        log.account = 'cache'
+        log.model = typeof body.model === 'string' && body.model ? body.model : DEFAULT_MODEL
+        this.bump(key.id)
+        res.writeHead(200, { ...CORS, 'content-type': 'application/json; charset=utf-8', 'x-geminimux-cache': 'hit', 'content-length': Buffer.byteLength(hit) })
+        res.end(hit)
+        return
+      }
+    }
     const ac = new AbortController()
     res.once('close', () => {
       if (!res.writableEnded) ac.abort()
@@ -1119,16 +1472,45 @@ export class Gateway {
           try {
             log.account = acct.label
             log.model = model
-            const resp = await fetch(`http://127.0.0.1:${info.port}/v1/chat/completions`, {
-              method: 'POST',
-              headers: { 'content-type': 'application/json' },
-              body: JSON.stringify({ ...baseBody, model, stream }),
-              signal: AbortSignal.any([ac.signal, AbortSignal.timeout(60000)])
-            })
+            const resp = await this.postEngine(
+              acct.id,
+              info.port,
+              JSON.stringify({ model, messages, stream: stream && !useTools }),
+              AbortSignal.any([ac.signal, AbortSignal.timeout(60000)])
+            )
             if (resp.ok) {
               log.ok = true
               log.status = 200
               this.bump(key.id)
+              if (useTools) {
+                const raw = await resp.text()
+                let text = ''
+                try {
+                  text = String(JSON.parse(raw)?.choices?.[0]?.message?.content ?? '')
+                } catch {
+                  text = ''
+                }
+                let calls = parseToolCalls(text)
+                if (!calls && forcedTool) {
+                  const rr = await this.toolsRetryText(acct, model, toolBaseMessages, directiveText, ac.signal)
+                  if (rr.calls) {
+                    calls = rr.calls
+                    text = rr.text
+                  }
+                }
+                if (stream) {
+                  res.writeHead(200, {
+                    ...CORS,
+                    'content-type': 'text/event-stream; charset=utf-8',
+                    'cache-control': 'no-cache, no-transform',
+                    connection: 'keep-alive'
+                  })
+                  res.end(openaiSse(text, model, calls))
+                } else {
+                  sendJson(res, 200, calls ? openaiToolResponse(calls, text, model) : openaiTextResponse(text, model))
+                }
+                return
+              }
               if (stream) {
                 res.writeHead(200, {
                   ...CORS,
@@ -1153,6 +1535,7 @@ export class Gateway {
                 return
               }
               const text = await resp.text()
+              if (cacheKey) this.cachePut(cacheKey, text)
               res.writeHead(200, { ...CORS, 'content-type': 'application/json; charset=utf-8', 'content-length': Buffer.byteLength(text) })
               res.end(text)
               return

@@ -50,6 +50,16 @@ const api: GeminiMuxApi = {
     }
   },
 
+  arenaRun: (input) => ipcRenderer.invoke('arena:run', input),
+  arenaDecide: (matchId, winner) => ipcRenderer.invoke('arena:decide', matchId, winner),
+  onArenaEvent: (cb) => {
+    const listener = (_e: IpcRendererEvent, ev: Parameters<typeof cb>[0]): void => cb(ev)
+    ipcRenderer.on('arena:event', listener)
+    return () => {
+      ipcRenderer.removeListener('arena:event', listener)
+    }
+  },
+
   createKey: (input) => ipcRenderer.invoke('keys:create', input),
   updateKey: (id, patch) => ipcRenderer.invoke('keys:update', id, patch),
   rotateKey: (id) => ipcRenderer.invoke('keys:rotate', id),

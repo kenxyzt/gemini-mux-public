@@ -408,6 +408,17 @@ export function anthropicToChat(body: any): { model: string; messages: ChatMsgLi
             type: 'image_url',
             image_url: { url: `data:${b.source.media_type || 'image/png'};base64,${b.source.data || ''}` }
           })
+        } else if (b?.type === 'tool_use') {
+          // histori tool call dari assistant -> teks JSON yang dikenali prompt tool
+          parts.push({
+            type: 'text',
+            text: '\n' + JSON.stringify({ tool_calls: [{ id: b.id, name: b.name, arguments: b.input || {} }] })
+          })
+        } else if (b?.type === 'tool_result') {
+          parts.push({
+            type: 'text',
+            text: `Hasil tool (${b.tool_use_id || 'tool'}): ${blocksText(b.content)}`
+          })
         }
       }
       const hasImg = parts.some((p) => p.type === 'image_url')
@@ -625,4 +636,360 @@ export function logsToCsv(entries: { ts: number; endpoint: string; key: string; 
       .join(',')
   )
   return [head.join(','), ...rows].join('\r\n')
+}
+
+
+// ---------- Arena: Elo + parse pemenang juri ----------
+
+export interface EloEntry {
+  rating: number
+  wins: number
+  losses: number
+  draws: number
+  matches: number
+}
+
+export const ELO_START = 1500
+export const ELO_K = 24
+
+/** Update Elo 2 pemain: scoreA 1 (A menang) / 0.5 (seri) / 0 (B menang). */
+export function eloUpdate(ra: number, rb: number, scoreA: number): [number, number] {
+  const ea = 1 / (1 + Math.pow(10, (rb - ra) / 400))
+  const eb = 1 - ea
+  return [Math.round(ra + ELO_K * (scoreA - ea)), Math.round(rb + ELO_K * ((1 - scoreA) - eb))]
+}
+
+export function applyElo(
+  ratings: Record<string, EloEntry>,
+  a: string,
+  b: string,
+  winner: 'a' | 'b' | 'draw'
+): Record<string, EloEntry> {
+  const ba = ratings[a] || { rating: ELO_START, wins: 0, losses: 0, draws: 0, matches: 0 }
+  const bb = ratings[b] || { rating: ELO_START, wins: 0, losses: 0, draws: 0, matches: 0 }
+  const scoreA = winner === 'a' ? 1 : winner === 'b' ? 0 : 0.5
+  const [na, nb] = eloUpdate(ba.rating, bb.rating, scoreA)
+  return {
+    ...ratings,
+    [a]: {
+      rating: na,
+      matches: ba.matches + 1,
+      wins: ba.wins + (winner === 'a' ? 1 : 0),
+      losses: ba.losses + (winner === 'b' ? 1 : 0),
+      draws: ba.draws + (winner === 'draw' ? 1 : 0)
+    },
+    [b]: {
+      rating: nb,
+      matches: bb.matches + 1,
+      wins: bb.wins + (winner === 'b' ? 1 : 0),
+      losses: bb.losses + (winner === 'a' ? 1 : 0),
+      draws: bb.draws + (winner === 'draw' ? 1 : 0)
+    }
+  }
+}
+
+/** Prompt juri Arena: minta JSON {winner: "A"|"B"|"draw", scoreA, scoreB, reason}. */
+export function buildArenaJudgePrompt(
+  question: string,
+  a: { model: string; text: string },
+  b: { model: string; text: string }
+): { system: string; user: string } {
+  return {
+    system:
+      'Kamu juri netral untuk duel dua AI. Nilai jawaban A dan B (skor 1-10), tentukan pemenang. ' +
+      'Balas HANYA satu objek JSON valid: {"winner":"A"|"B"|"draw","scoreA":<1-10>,"scoreB":<1-10>,"reason":"<alasan singkat>"}. Tanpa teks lain, tanpa code fence.',
+    user: `Pertanyaan:\n${question}\n\n### Jawaban A (${a.model})\n${a.text}\n\n### Jawaban B (${b.model})\n${b.text}\n\nSiapa pemenangnya? Balas JSON sesuai format.`
+  }
+}
+
+/** Parse jawaban juri jadi 'a' | 'b' | 'draw' | null (gak kebaca). */
+export function parseJudgeWinner(text: string): 'a' | 'b' | 'draw' | null {
+  const t = String(text || '')
+  const block = /\{[\s\S]*\}/.exec(t)
+  if (block) {
+    try {
+      const j = JSON.parse(block[0])
+      const w = String(j?.winner ?? j?.pemenang ?? '').trim().toLowerCase()
+      if (w === 'a' || w === 'jawaban a' || w === '1' || w === 'jawaban 1') return 'a'
+      if (w === 'b' || w === 'jawaban b' || w === '2' || w === 'jawaban 2') return 'b'
+      if (w === 'draw' || w === 'seri' || w === 'tie') return 'draw'
+    } catch {
+      /* lanjut regex */
+    }
+  }
+  const pm = /pemenang\s*[:\-]?\s*([^\n]+)/i.exec(t)
+  const scope = (pm ? pm[1] : t).toLowerCase()
+  if (/\b(seri|draw|tie)\b/.test(scope)) return 'draw'
+  if (/(^|[^a-z])a([^a-z]|$)/.test(scope) || /jawaban\s*1\b/.test(scope)) return 'a'
+  if (/(^|[^a-z])b([^a-z]|$)/.test(scope) || /jawaban\s*2\b/.test(scope)) return 'b'
+  return null
+}
+
+// ---------- Tool calling (shim berbasis prompt) ----------
+
+export interface NormalizedTool {
+  name: string
+  description: string
+  parameters: unknown
+}
+
+export interface ToolCall {
+  id: string
+  name: string
+  arguments: Record<string, unknown>
+}
+
+function newCallId(): string {
+  return 'call_' + Math.random().toString(36).slice(2, 12)
+}
+
+/** Normalisasi definisi tool dari format OpenAI atau Anthropic. */
+export function normalizeTools(tools: unknown, style: 'openai' | 'anthropic'): NormalizedTool[] {
+  if (!Array.isArray(tools)) return []
+  const out: NormalizedTool[] = []
+  for (const t of tools as any[]) {
+    if (style === 'openai') {
+      const f = t?.function || t
+      if (f?.name) out.push({ name: String(f.name), description: String(f.description || ''), parameters: f.parameters ?? f.input_schema ?? null })
+    } else if (t?.name) {
+      out.push({ name: String(t.name), description: String(t.description || ''), parameters: t.input_schema ?? t.parameters ?? null })
+    }
+  }
+  return out
+}
+
+/** Instruksi sistem buat model web: daftar tool + format JSON panggilan. */
+export function toolsInstruction(tools: NormalizedTool[], force?: string | null): string {
+  const lines = tools.map((t) => `- ${t.name}: ${t.description || '(tanpa deskripsi)'} — parameter (JSON Schema): ${JSON.stringify(t.parameters ?? { type: 'object', properties: {} })}`)
+  let s =
+    '[TUGAS: TOOL CALL] Kamu punya tool berikut:\n' +
+    lines.join('\n') +
+    '\nATURAN: kalau permintaan butuh data/aksi dari tool itu, balas HANYA satu JSON valid: {"tool_calls":[{"name":"<nama_tool>","arguments":{...}}]} — tanpa teks lain, tanpa code fence; boleh beberapa item dalam array. ' +
+    'Kalau permintaan TIDAK butuh tool, jawab normal biasa (jangan pura-pura manggil tool). Jangan mengarang hasil tool — hasil tool akan dikirim balik oleh sistem di pesan berikutnya.'
+  if (force) s += `\nWAJIB memanggil tool "${force}" sekarang — balas HANYA JSON tool_calls.`
+  return s
+}
+
+/**
+ * Tempel directive tool ke pesan user terakhir (model web nurut kalau instruksi ada di pesan user).
+ * Kalau `afterToolResult` true: kasih system hint buat jawab natural pakai hasil tool.
+ */
+export function withToolsDirective(
+  messages: ChatMsgLike[],
+  directive: string,
+  opts?: { afterToolResult?: boolean }
+): ChatMsgLike[] {
+  if (opts?.afterToolResult) {
+    return [
+      {
+        role: 'system',
+        content:
+          'Hasil tool sudah dikirim di pesan terakhir. Jawab permintaan pengguna secara natural memakai hasil tool itu. ' +
+          'Kalau masih perlu tool lain, balas HANYA JSON {"tool_calls":[{"name":"...","arguments":{...}}]}; kalau sudah cukup, jawab normal.'
+      },
+      ...messages
+    ]
+  }
+  const asText = (c: unknown): string => (typeof c === 'string' ? c : Array.isArray(c) ? blocksText(c) : String(c ?? ''))
+  let idx = -1
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i].role === 'user') {
+      idx = i
+      break
+    }
+  }
+  if (idx < 0) return [{ role: 'user', content: directive }, ...messages]
+  const last = messages[idx]
+  let merged: ChatMsgLike
+  if (Array.isArray(last.content)) {
+    const images = (last.content as any[]).filter((p) => p?.type === 'image_url')
+    merged = {
+      role: 'user',
+      content: [{ type: 'text', text: directive + '\n\nPermintaan pengguna: ' + asText(last.content) }, ...images]
+    }
+  } else {
+    merged = { role: 'user', content: directive + '\n\nPermintaan pengguna: ' + asText(last.content) }
+  }
+  return [...messages.slice(0, idx), merged, ...messages.slice(idx + 1)]
+}
+
+/** Cari & validasi JSON tool_calls dari output teks model. */
+export function parseToolCalls(text: string): ToolCall[] | null {
+  const raw = String(text || '')
+  const candidates: string[] = []
+  const fence = /```(?:json)?\s*([\s\S]*?)```/i.exec(raw)
+  if (fence) candidates.push(fence[1])
+  candidates.push(raw.trim())
+  const bb = /\{[\s\S]*\}/.exec(raw)
+  if (bb) candidates.push(bb[0])
+  for (const c of candidates) {
+    let obj: any
+    try {
+      obj = JSON.parse(c.trim())
+    } catch {
+      continue
+    }
+    let arr: any[] | null = null
+    if (Array.isArray(obj?.tool_calls)) arr = obj.tool_calls
+    else if (obj?.name && (obj.arguments !== undefined || obj.input !== undefined)) arr = [obj]
+    if (!arr) continue
+    const calls: ToolCall[] = []
+    for (const it of arr) {
+      const name = String(it?.name || it?.function?.name || '').trim()
+      if (!name) continue
+      let args: any = it?.arguments ?? it?.function?.arguments ?? it?.input ?? {}
+      if (typeof args === 'string') {
+        try {
+          args = JSON.parse(args)
+        } catch {
+          args = {}
+        }
+      }
+      calls.push({ id: String(it?.id || newCallId()), name, arguments: args && typeof args === 'object' ? args : {} })
+    }
+    if (calls.length) return calls
+  }
+  return null
+}
+
+/** Convert histori chat OpenAI (termasuk role 'tool' & assistant.tool_calls) jadi messages teks biasa. */
+export function openAIToolHistory(messages: any[]): ChatMsgLike[] {
+  const out: ChatMsgLike[] = []
+  for (const m of Array.isArray(messages) ? messages : []) {
+    if (!m) continue
+    if (m.role === 'tool') {
+      out.push({ role: 'user', content: `Hasil tool (${m.name || m.tool_call_id || 'tool'}): ${blocksText(m.content)}` })
+      continue
+    }
+    if (m.role === 'assistant' && Array.isArray(m.tool_calls) && m.tool_calls.length) {
+      const calls = m.tool_calls.map((tc: any) => ({
+        id: tc?.id || newCallId(),
+        name: tc?.function?.name || tc?.name || 'tool',
+        arguments: (() => {
+          let a: any = tc?.function?.arguments ?? tc?.arguments ?? {}
+          if (typeof a === 'string') {
+            try {
+              a = JSON.parse(a)
+            } catch {
+              a = {}
+            }
+          }
+          return a && typeof a === 'object' ? a : {}
+        })()
+      }))
+      const base = blocksText(m.content)
+      out.push({ role: 'assistant', content: (base ? base + '\n' : '') + JSON.stringify({ tool_calls: calls }) })
+      continue
+    }
+    out.push({ role: String(m.role || 'user'), content: m.content })
+  }
+  return out
+}
+
+function toArgString(args: Record<string, unknown>): string {
+  try {
+    return JSON.stringify(args ?? {})
+  } catch {
+    return '{}'
+  }
+}
+
+export function openaiToolResponse(calls: ToolCall[], text: string, model: string): unknown {
+  const content = String(text || '').trim()
+  return {
+    id: 'chatcmpl-' + Math.random().toString(36).slice(2, 14),
+    object: 'chat.completion',
+    created: Math.floor(Date.now() / 1000),
+    model,
+    choices: [
+      {
+        index: 0,
+        message: {
+          role: 'assistant',
+          content: content ? content : null,
+          tool_calls: calls.map((c) => ({ id: c.id, type: 'function', function: { name: c.name, arguments: toArgString(c.arguments) } }))
+        },
+        finish_reason: 'tool_calls'
+      }
+    ],
+    usage: { prompt_tokens: 0, completion_tokens: estimateTokens(text), total_tokens: estimateTokens(text) }
+  }
+}
+
+/** SSE OpenAI chat.completion.chunk: teks biasa atau tool_calls. */
+export function openaiSse(text: string, model: string, calls?: ToolCall[] | null): string {
+  const id = 'chatcmpl-' + Math.random().toString(36).slice(2, 14)
+  const created = Math.floor(Date.now() / 1000)
+  const chunk = (delta: any, finish: string | null = null): string =>
+    'data: ' + JSON.stringify({ id, object: 'chat.completion.chunk', created, model, choices: [{ index: 0, delta, finish_reason: finish }] }) + '\n\n'
+  const out: string[] = [chunk({ role: 'assistant' })]
+  if (calls && calls.length) {
+    calls.forEach((c, i) => {
+      out.push(chunk({ tool_calls: [{ index: i, id: c.id, type: 'function', function: { name: c.name, arguments: toArgString(c.arguments) } }] }))
+    })
+    out.push(chunk({}, 'tool_calls'))
+  } else {
+    if (text) out.push(chunk({ content: text }))
+    out.push(chunk({}, 'stop'))
+  }
+  out.push('data: [DONE]\n\n')
+  return out.join('')
+}
+
+export function anthropicToolResponse(calls: ToolCall[], text: string, model: string): unknown {
+  const content: unknown[] = []
+  const txt = String(text || '').trim()
+  if (txt) content.push({ type: 'text', text: txt })
+  for (const c of calls) content.push({ type: 'tool_use', id: c.id, name: c.name, input: c.arguments })
+  return {
+    id: 'msg_' + Math.random().toString(36).slice(2, 14),
+    type: 'message',
+    role: 'assistant',
+    model,
+    content,
+    stop_reason: 'tool_use',
+    stop_sequence: null,
+    usage: { input_tokens: 0, output_tokens: estimateTokens(text) }
+  }
+}
+
+export function anthropicToolSse(calls: ToolCall[], text: string, model: string): string {
+  const msgId = 'msg_' + Math.random().toString(36).slice(2, 14)
+  const out: string[] = []
+  const ev = (type: string, data: unknown): void => {
+    out.push(`event: ${type}\ndata: ${JSON.stringify(data)}\n\n`)
+  }
+  ev('message_start', {
+    type: 'message_start',
+    message: { id: msgId, type: 'message', role: 'assistant', model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 0, output_tokens: 0 } }
+  })
+  let idx = 0
+  const txt = String(text || '').trim()
+  if (txt) {
+    ev('content_block_start', { type: 'content_block_start', index: idx, content_block: { type: 'text', text: '' } })
+    ev('content_block_delta', { type: 'content_block_delta', index: idx, delta: { type: 'text_delta', text: txt } })
+    ev('content_block_stop', { type: 'content_block_stop', index: idx })
+    idx++
+  }
+  for (const c of calls) {
+    ev('content_block_start', { type: 'content_block_start', index: idx, content_block: { type: 'tool_use', id: c.id, name: c.name, input: {} } })
+    ev('content_block_delta', { type: 'content_block_delta', index: idx, delta: { type: 'input_json_delta', partial_json: toArgString(c.arguments) } })
+    ev('content_block_stop', { type: 'content_block_stop', index: idx })
+    idx++
+  }
+  ev('message_delta', { type: 'message_delta', delta: { stop_reason: 'tool_use', stop_sequence: null }, usage: { output_tokens: estimateTokens(text) } })
+  ev('message_stop', { type: 'message_stop' })
+  return out.join('')
+}
+
+
+export function openaiTextResponse(text: string, model: string): unknown {
+  return {
+    id: 'chatcmpl-' + Math.random().toString(36).slice(2, 14),
+    object: 'chat.completion',
+    created: Math.floor(Date.now() / 1000),
+    model,
+    choices: [{ index: 0, message: { role: 'assistant', content: String(text || '') }, finish_reason: 'stop' }],
+    usage: { prompt_tokens: 0, completion_tokens: estimateTokens(text), total_tokens: estimateTokens(text) }
+  }
 }

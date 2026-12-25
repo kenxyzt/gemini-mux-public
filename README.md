@@ -50,6 +50,22 @@ Electron session, so there's no browser-DB decryption or CDP hack.
   failure type (timeout 45 s, 429 60 s, 5xx 20 s). Default model is now **gemini-4-neon**.
 - **Account pinning** — send `X-GeminiMux-Account: <label|id>` to force one account (chat, messages,
   responses, panel, groupchat); unknown pins get 400 `account_not_found`.
+- **Tool / function calling (prompt shim)** — OpenAI `tools` + `tool_choice` (`auto` / forced
+  function / `none`) on `/chat/completions`, and Anthropic `tools` + `tool_choice` on `/messages`.
+  The gateway frames a strict tool-call directive, parses `{"tool_calls":[...]}` from the model,
+  returns standard `tool_calls` (OpenAI) or `tool_use` blocks (Anthropic), converts `role:"tool"`
+  / `tool_result` history back into the prompt, and retries once when a forced call comes back as
+  plain text. Streaming requests with tools get synthesized SSE chunks (`tool_calls` /
+  `input_json_delta`). No native function-calling upstream — this is an emulation layer.
+- **Arena + local Elo** — duel two models on the same prompt (e.g. Neon vs Helium), a judge model
+  returns `{"winner":"A"|"B"|"draw","scoreA":…,"scoreB":…}` (parsed to JSON, regex fallback), Elo
+  (K=24, start 1500) is stored in `vault.json` (`arena.ratings`), manual "pilih pemenang" fallback
+  when the judge is ambiguous, leaderboard + last duels in the Arena modal.
+- **Scale & remote** — **bind host** setting (`127.0.0.1` default, `0.0.0.0` for LAN/Tailscale;
+  key auth stays on), **per-account request queue** (max 2 in flight per engine — engine capacity
+  is 2; waiters are aborted on cancel), optional **response cache** for identical non-stream chat
+  requests (`cacheTtlSec`, default 0/off; `x-geminimux-cache: hit`), `/metrics` now reports queue
+  depth + cache entries.
 - **API keys with control** — `gm_…` keys, per-hour / per-day limits (429 + `Retry-After`), and
   **scope**: restrict a key to specific models, accounts and endpoints (`chat`, `panel`, `group`).
   Edit label/limits/scope and **rotate** keys from Settings (old secret dies instantly).
@@ -59,7 +75,8 @@ Electron session, so there's no browser-DB decryption or CDP hack.
   export, and the `engine.log` tail per account; 24-hour usage sparkline per key; `GET /metrics`
   JSON (uptime, pool, cooldowns, per-endpoint/model/account stats, memory).
 - **Reliability** — engine watchdog with exponential backoff (5 s → 120 s) and recovery logging,
-  error-type cooldowns, rotating `%APPDATA%\GeminiMux\app.log` (1 MB, plus crash handlers).
+  error-type cooldowns, rotating `%APPDATA%\GeminiMux\app.log` (1 MB, plus crash handlers),
+  live-tail `engine.log` in the Logs modal (1.5 s polling while **Live** is on).
 - **Discord webhook alerts** — account logout, key at 80 % hourly limit, rate-limit hit, engine
   died / failed to start, gateway start failure. The webhook URL is now stored encrypted
   (Windows `safeStorage`) and never exported with the vault.
@@ -109,13 +126,13 @@ Base URL `http://127.0.0.1:8791/v1`, auth `Authorization: Bearer gm_…`.
 | --- | --- | --- |
 | `GET` | `/models` | model list from the live account roster (filtered by key scope) |
 | `POST` | `/chat/completions` | chat completion, JSON or SSE (`"stream": true`), `response_format` JSON mode, model fallback |
-| `POST` | `/messages` | **Anthropic Messages API** (`x-api-key`, non-stream + SSE events) |
-| `POST` | `/responses` | **OpenAI Responses API** (non-stream + SSE events) |
+| `POST` | `/messages` | **Anthropic Messages API** (`x-api-key`, non-stream + SSE events, `tools`/`tool_use`) |
+| `POST` | `/responses` | **OpenAI Responses API** (non-stream + SSE events; no tools yet) |
 | `POST` | `/panel` | best-of-N: one prompt → up to 4 accounts + judge |
 | `POST` | `/groupchat` | multi-account discussion (rounds) + summary |
 | `GET` | `/usage` | per-key limits and pool status |
 | `GET` | `/logs` | last 100 gateway requests |
-| `GET` | `/metrics` (no `/v1`) | JSON health/metrics: uptime, pool, cooldowns, stats per endpoint/model/account |
+| `GET` | `/metrics` (no `/v1`) | JSON health/metrics: uptime, pool, cooldowns, queue depth, cache entries, stats per endpoint/model/account |
 
 Optional header on any request: `X-GeminiMux-Account: <label|id>` to pin one account.
 
@@ -217,8 +234,8 @@ Data dir layout: `vault.json`, `engines\<accountId>\{config.json,cookie.json,eng
 | Command | What it does |
 | --- | --- |
 | `npm run typecheck` | TypeScript, strict |
-| `npm test` | 20 unit tests (`core`: stats, scope, model chain, roster, Anthropic/Responses conversion, JSON mode, CSV; `vaultfile`; `alerts`) + 9 MCP protocol checks |
-| `npm run test:e2e` | 43 live checks over CDP: cookie import, engine health, chat + SSE, streaming, cancel, MCP, Panel UI, Group Room, rate limit, key scope 403s, dynamic roster + model validation, account pinning, `/v1/messages`, `/v1/responses`, JSON mode, `/metrics`, key update/rotate, Logs (live + stats), Settings, testGateway, quick switcher. Needs `E2E_COOKIE_JSON` (fresh cookie JSON export) |
+| `npm test` | 25 unit tests (`core`: stats, scope, model chain, roster, Anthropic/Responses conversion, JSON mode, CSV, Elo/judge parse, tool-call parse & directive, tool history, tool response builders; `vaultfile`; `alerts`) + 9 MCP protocol checks |
+| `npm run test:e2e` | 50 live checks over CDP: cookie import, engine health, chat + SSE, streaming, cancel, MCP, Panel UI, Group Room, rate limit, key scope 403s, dynamic roster + model validation, account pinning, `/v1/messages`, `/v1/responses`, JSON mode, `/metrics`, key update/rotate, response cache, OpenAI & Anthropic tool calling (forced call + tool result), Arena + Elo, bind-host switch, Logs (live + stats), Settings, testGateway, quick switcher. Needs `E2E_COOKIE_JSON` (fresh cookie JSON export) |
 | `npm run test:packaged` | smoke test of the packaged `GeminiMux.exe` |
 | `node tests/docs-shots.mjs` | regenerates the README screenshots from the built renderer with demo data |
 

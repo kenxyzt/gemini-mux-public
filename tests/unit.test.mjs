@@ -404,6 +404,98 @@ test('applyResponseFormat + logsToCsv', () => {
   assert.ok(lines[1].includes('2026-01-02T03:04:05.000Z'))
 })
 
+test('eloUpdate + applyElo', () => {
+  const [na, nb] = core.eloUpdate(1500, 1500, 1)
+  assert.ok(na > 1500 && nb < 1500 && na + nb === 3000)
+  const [da, db] = core.eloUpdate(1500, 1500, 0.5)
+  assert.equal(da, 1500)
+  assert.equal(db, 1500)
+  let r = core.applyElo({}, 'm1', 'm2', 'a')
+  assert.equal(r.m1.rating, 1512)
+  assert.equal(r.m2.rating, 1488)
+  assert.equal(r.m1.wins, 1)
+  assert.equal(r.m2.losses, 1)
+  r = core.applyElo(r, 'm1', 'm2', 'draw')
+  assert.equal(r.m1.draws, 1)
+  assert.equal(r.m1.matches, 2)
+})
+
+test('parseJudgeWinner: JSON + regex fallback', () => {
+  assert.equal(core.parseJudgeWinner('{"winner":"A","scoreA":9,"scoreB":7,"reason":"lebih lengkap"}'), 'a')
+  assert.equal(core.parseJudgeWinner('```json\n{"winner":"B","scoreA":5,"scoreB":8}\n```'), 'b')
+  assert.equal(core.parseJudgeWinner('{"winner":"draw","scoreA":7,"scoreB":7}'), 'draw')
+  assert.equal(core.parseJudgeWinner('Skor: 7 vs 6\nPemenang: Jawaban 1'), 'a')
+  assert.equal(core.parseJudgeWinner('Pemenang: Jawaban 2 (lebih akurat)'), 'b')
+  assert.equal(core.parseJudgeWinner('Pemenang: seri'), 'draw')
+  assert.equal(core.parseJudgeWinner('males jawab'), null)
+})
+
+test('parseToolCalls: fenced, plain, string args, non-tool', () => {
+  const a = core.parseToolCalls('```json\n{"tool_calls":[{"name":"get_weather","arguments":{"city":"Bogor"}}]}\n```')
+  assert.ok(Array.isArray(a) && a.length === 1 && a[0].name === 'get_weather' && a[0].arguments.city === 'Bogor')
+  const b = core.parseToolCalls('{"name":"calc","arguments":"{\\"expr\\":\\"17*23\\"}"}')
+  assert.ok(b && b[0].name === 'calc' && b[0].arguments.expr === '17*23')
+  const c = core.parseToolCalls('{"tool_calls":[{"name":"a","arguments":{}},{"name":"b","arguments":{}}]}')
+  assert.equal(c.length, 2)
+  assert.equal(core.parseToolCalls('Halo, ini jawaban normal.'), null)
+  assert.equal(core.parseToolCalls('{"foo":"bar"}'), null)
+})
+
+test('openAIToolHistory + withToolsDirective', () => {
+  const hist = core.openAIToolHistory([
+    { role: 'user', content: 'cuaca Bogor?' },
+    { role: 'assistant', content: null, tool_calls: [{ id: 'c1', type: 'function', function: { name: 'get_weather', arguments: '{"city":"Bogor"}' } }] },
+    { role: 'tool', tool_call_id: 'c1', name: 'get_weather', content: '{"temp":24}' }
+  ])
+  assert.equal(hist.length, 3)
+  assert.equal(hist[1].role, 'assistant')
+  assert.ok(String(hist[1].content).includes('"tool_calls"'))
+  assert.equal(hist[2].role, 'user')
+  assert.ok(String(hist[2].content).startsWith('Hasil tool (get_weather):'))
+  const tools = core.normalizeTools(
+    [{ type: 'function', function: { name: 'get_weather', description: 'cuaca', parameters: { type: 'object', properties: { city: { type: 'string' } } } } }],
+    'openai'
+  )
+  assert.equal(tools[0].name, 'get_weather')
+  const instr = core.toolsInstruction(tools, 'get_weather')
+  assert.ok(instr.includes('get_weather') && instr.includes('tool_calls') && instr.includes('WAJIB memanggil tool "get_weather"'))
+  const merged = core.withToolsDirective([{ role: 'user', content: 'Cek Bogor' }], instr)
+  assert.ok(String(merged[0].content).includes('Cek Bogor') && String(merged[0].content).includes('tool_calls'))
+  const after = core.withToolsDirective([{ role: 'user', content: 'Hasil tool (x): 24' }], instr, { afterToolResult: true })
+  assert.equal(after.length, 2)
+  assert.equal(after[0].role, 'system')
+  assert.ok(String(after[0].content).includes('Hasil tool sudah dikirim'))
+  const arr = core.withToolsDirective([{ role: 'user', content: [{ type: 'text', text: 'liat gambar' }, { type: 'image_url', image_url: { url: 'data:x' } }] }], instr)
+  assert.ok(Array.isArray(arr[0].content) && arr[0].content.some((p) => p.type === 'image_url'))
+})
+
+test('anthropic tool_use/tool_result -> teks + response builders', () => {
+  const conv = core.anthropicToChat({
+    model: 'gemini-4-neon',
+    messages: [
+      { role: 'user', content: 'cuaca?' },
+      { role: 'assistant', content: [{ type: 'tool_use', id: 'tu1', name: 'get_weather', input: { city: 'Bogor' } }] },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tu1', content: [{ type: 'text', text: '24C' }] }] }
+    ]
+  })
+  assert.ok(String(conv.messages[1].content).includes('"tool_calls"'))
+  assert.ok(String(conv.messages[2].content).startsWith('Hasil tool (tu1): 24C'))
+  const at = core.normalizeTools([{ name: 'get_weather', description: 'cuaca', input_schema: { type: 'object' } }], 'anthropic')
+  assert.equal(at[0].name, 'get_weather')
+  const calls = [{ id: 'call_1', name: 'get_weather', arguments: { city: 'Bogor' } }]
+  const anth = core.anthropicToolResponse(calls, '', 'gemini-4-neon')
+  assert.equal(anth.stop_reason, 'tool_use')
+  assert.equal(anth.content[0].type, 'tool_use')
+  assert.equal(anth.content[0].input.city, 'Bogor')
+  assert.ok(core.anthropicToolSse(calls, '', 'gemini-4-neon').includes('input_json_delta'))
+  const oa = core.openaiToolResponse(calls, '', 'gemini-4-neon')
+  assert.equal(oa.choices[0].finish_reason, 'tool_calls')
+  assert.equal(oa.choices[0].message.tool_calls[0].function.name, 'get_weather')
+  assert.ok(core.openaiSse('halo', 'gemini-4-neon', calls).includes('"tool_calls"'))
+  assert.ok(core.openaiSse('halo', 'gemini-4-neon', null).includes('"content":"halo"'))
+  assert.equal(core.openaiTextResponse('hai', 'gemini-4-neon').choices[0].message.content, 'hai')
+})
+
 async function atest(name, fn) {
   try {
     await fn()

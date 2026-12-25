@@ -3,6 +3,7 @@ import { autoUpdater } from 'electron-updater'
 import fs from 'node:fs'
 import path from 'node:path'
 import type {
+  ArenaInput,
   CreateAccountInput,
   CreatedKey,
   GroupInput,
@@ -122,11 +123,14 @@ function buildState(): AppState {
       gatewayPort: vault.data.settings.gatewayPort,
       autoStart: vault.data.settings.autoStart,
       temporaryChats: vault.data.settings.temporaryChats === true,
-      discordWebhook: vault.getWebhook()
+      discordWebhook: vault.getWebhook(),
+      gatewayHost: vault.data.settings.gatewayHost || '127.0.0.1',
+      cacheTtlSec: Math.max(0, Number(vault.data.settings.cacheTtlSec || 0))
     },
     dataDir: dataDir(),
     version: app.getVersion(),
-    models
+    models,
+    arena: gateway.arenaState()
   }
 }
 
@@ -484,6 +488,38 @@ function registerIpc(): void {
       if (reqId) runAborts.delete(reqId)
     }
   })
+  ipcMain.handle('arena:run', async (e, input: ArenaInput) => {
+    const reqId = input?.requestId || ''
+    const ac = reqId ? new AbortController() : null
+    if (reqId && ac) runAborts.set(reqId, ac)
+    try {
+      const r = await gateway.arena(
+        {
+          prompt: String(input?.prompt || ''),
+          modelA: String(input?.modelA || ''),
+          modelB: String(input?.modelB || ''),
+          judgeModel: input?.judgeModel,
+          accountA: input?.accountA ?? null,
+          accountB: input?.accountB ?? null,
+          judge: input?.judge
+        },
+        (ev) => {
+          if (reqId) e.sender.send('arena:event', { requestId: reqId, ...ev })
+        },
+        ac?.signal
+      )
+      pushState()
+      return r
+    } finally {
+      if (reqId) runAborts.delete(reqId)
+    }
+  })
+  ipcMain.handle('arena:decide', (_e, matchId: string, winner: 'a' | 'b' | 'draw') => {
+    const ok = gateway.decideArena(String(matchId || ''), winner)
+    pushState()
+    return ok
+  })
+
   ipcMain.handle('run:cancel', (_e, requestId: string) => {
     const ac = runAborts.get(requestId)
     if (!ac) return false
@@ -638,6 +674,15 @@ function registerIpc(): void {
     }
     if (patch && typeof patch.discordWebhook === 'string') {
       vault.setWebhook(patch.discordWebhook.trim())
+    }
+    if (patch && typeof patch.gatewayHost === 'string' && ['127.0.0.1', '0.0.0.0'].includes(patch.gatewayHost)) {
+      if (vault.data.settings.gatewayHost !== patch.gatewayHost) {
+        vault.data.settings.gatewayHost = patch.gatewayHost
+        needRestart = true
+      }
+    }
+    if (patch && typeof patch.cacheTtlSec === 'number') {
+      vault.data.settings.cacheTtlSec = Math.max(0, Math.min(3600, Math.floor(patch.cacheTtlSec)))
     }
     vault.save()
     if (needRestart) await gateway.restart()

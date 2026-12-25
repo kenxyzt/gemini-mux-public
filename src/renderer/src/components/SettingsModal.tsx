@@ -60,6 +60,8 @@ export function SettingsModal({ state, onClose, toast }: Props) {
   const [busy, setBusy] = useState(false)
   const [pass, setPass] = useState('')
   const [hook, setHook] = useState(state.settings.discordWebhook || '')
+  const [host, setHost] = useState(state.settings.gatewayHost || '127.0.0.1')
+  const [cacheTtl, setCacheTtl] = useState(String(state.settings.cacheTtlSec ?? 0))
   const [testRes, setTestRes] = useState('')
   const [upd, setUpd] = useState<UpdateState>({ status: 'dev' })
   const [theme, setTheme] = useState<'dark' | 'light'>(() => (localStorage.getItem('gm.theme') === 'light' ? 'light' : 'dark'))
@@ -82,6 +84,15 @@ export function SettingsModal({ state, onClose, toast }: Props) {
       /* ignore */
     }
     document.documentElement.dataset.theme = v
+  }
+
+  const saveNet = async () => {
+    try {
+      await window.geminimux.updateSettings({ gatewayHost: host, cacheTtlSec: Math.max(0, Number(cacheTtl) || 0) })
+      toast('Bind host & cache disimpan', 'ok')
+    } catch (e) {
+      toast(errMsg(e), 'err')
+    }
   }
 
   const savePort = async () => {
@@ -308,6 +319,27 @@ export function SettingsModal({ state, onClose, toast }: Props) {
           </span>
         )}
       </div>
+      <div className="row" style={{ marginTop: 8 }}>
+        <label className="field grow" style={{ marginTop: 0 }}>
+          <span>Bind host (restart gateway kalau diganti)</span>
+          <select value={host} onChange={(e) => setHost(e.target.value)}>
+            <option value="127.0.0.1">127.0.0.1 — lokal aja (aman)</option>
+            <option value="0.0.0.0">0.0.0.0 — semua interface (LAN / Tailscale)</option>
+          </select>
+        </label>
+        <label className="field" style={{ width: 150, marginTop: 0 }}>
+          <span>Cache respons (dtk · 0 = off)</span>
+          <input type="number" min={0} max={3600} value={cacheTtl} onChange={(e) => setCacheTtl(e.target.value)} />
+        </label>
+        <button className="btn" onClick={() => void saveNet()}>
+          Simpan
+        </button>
+      </div>
+      {state.settings.gatewayHost === '0.0.0.0' && (
+        <div className="hint" style={{ color: 'var(--yellow)' }}>
+          Gateway kebuka ke semua interface — akses tetap butuh API key, tapi pastikan firewall/Tailscale lu aman.
+        </div>
+      )}
 
       <div className="sec-title">Aplikasi</div>
       <label className="check-row" style={{ paddingLeft: 0 }}>
